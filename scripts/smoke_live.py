@@ -23,6 +23,7 @@ DEFAULT_BOARDS = ["welland:pi-sw1-p2", "ps1:pi21"]
 # Never power-cycled by this script (common.md: other people's long-running work lives there).
 PROTECTED = {
     "tinytapeout:fpga-1",
+    "tinytapeout:fpga-2",  # and by its older name, its USB serial, below
     "tinytapeout:fpga-3",
     "tinytapeout:fpga-4",
     "tinytapeout:tt-fd1a167bd863a198",
