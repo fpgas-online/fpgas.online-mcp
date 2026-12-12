@@ -1024,6 +1024,8 @@ async def test_switch_ports(stack):
         assert {(r[0], r[1]) for r in problems["ports"]} == {(1, 11), (1, 14), (2, 2), (2, 42)}
         one = ok(await call(c, "switch_ports", switch=1, port=2), 8192)
         assert [(r[0], r[1], r[2]) for r in one["ports"]] == [(1, 2, ["pi-sw1-p2"])]
+        assert one["detail"]["macs"] == ["B8:27:EB:47:9F:D1"]
+        assert ok(await call(c, "switch_ports", unregistered=True), 8192)["ports"] == []
         mine = ok(await call(c, "switch_ports", board=TT_CHIP), 8192)
         assert mine["board"] == TT_CHIP and mine["host"] == TT_PI
         assert [(r[0], r[1]) for r in mine["ports"]] == [(2, 11)]

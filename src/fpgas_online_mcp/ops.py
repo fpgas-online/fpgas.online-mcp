@@ -1001,6 +1001,7 @@ async def op_switch_ports(state: State, args: dict, conn: Conn) -> dict:
             port=port,
             board=target,
             problems=args.get("problems") is True,
+            unregistered=args.get("unregistered") is True,
             offset=offset,
             limit=limit,
             head=head,

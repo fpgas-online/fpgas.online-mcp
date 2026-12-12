@@ -6,6 +6,7 @@ import re
 import tempfile
 from pathlib import Path
 
+import httpx
 import pytest
 from test_mcp import REPO_TMP, UNTRUSTED, WELLAND
 from test_mcp import stack as stack  # noqa: F401  (fixture)
@@ -13,6 +14,8 @@ from test_mcp import stack as stack  # noqa: F401  (fixture)
 import fpgas_online_mcp
 from fpgas_online_mcp.cli import _presence, main
 from fpgas_online_mcp.inuse import Verdict
+
+FIX = Path(__file__).parent / "fixtures"
 
 
 async def cli(capsys, *argv):
@@ -260,6 +263,36 @@ async def test_switches(stack, capsys):
     code, out, _ = await cli(capsys, "switches", "--switch", "1", "--port", "2")
     rows = [line.split()[:3] for line in out.splitlines() if re.match(r"\d+ +\d+ ", line)]
     assert rows == [["1", "2", "pi-sw1-p2"]]
+
+
+async def test_switches_unregistered_and_detail(stack, capsys):
+    page = json.loads((FIX / "welland_switches_full.json").read_text())
+    page["switches"][0]["ports"][0] |= {"unregistered": "?", "unregistered_title": "not registered: PoE power drawn"}
+    stack.site.override[("welland.fpgas.online", "/management/switches.json")] = httpx.Response(200, json=page)
+    code, out, err = await cli(capsys, "switches", "--unregistered")
+    rows = [line.split()[:3] for line in out.splitlines() if re.match(r"\d+ +\d+ ", line)]
+    assert code == 0 and rows == [["1", "1", "unregistered"]] and "warning" not in out
+    assert "unregistered_note: not registered: PoE power drawn" in out and "site_can_switch_power: True" in out
+    _, out, _ = await cli(capsys, "switches", "--switch", "1", "--port", "2")
+    assert "pi-sw1-p2: <board-output" in out and "operational, last lease 2026-" in out
+
+
+async def test_switches_unregistered_against_an_older_broker_warns(stack, capsys, monkeypatch):
+    """A broker from before the option ignores it: the answer is every port, which must be said."""
+    real = stack.broker._handlers["switch_ports"]
+
+    async def older(args, conn):
+        r = await real({k: v for k, v in args.items() if k != "unregistered"}, conn)
+        return {**r, "columns": r["columns"][:-1], "ports": [p[:-1] for p in r["ports"]]}
+
+    stack.broker._handlers["switch_ports"] = older
+    _, out, _ = await cli(capsys, "switches", "--unregistered")
+    assert "warning: the running broker is older" in out
+    async with stack.session() as c:
+        assert (
+            "ignored it"
+            in json.loads((await c.call_tool("switch_ports", {"unregistered": True})).content[0].text)["warning"]
+        )
 
 
 async def test_fleet_against_an_older_broker(stack, capsys):
