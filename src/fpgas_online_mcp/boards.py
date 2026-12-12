@@ -361,7 +361,7 @@ def _text_or_none(value) -> str | None:
 
 def registry_facts(entry: dict) -> dict:
     """What board_status shows from a welland Pi's registry entry: "boot_check" {"result", "at"},
-    "boards" [{"type", "result", "tests"}] and "fleet_page" (the human page with the boot check history,
+    "boards" [{"type", "id", "result", "tests"}] and "fleet_page" (the human page with the boot check history,
     the events of this boot and the kernel console). A key is left out when the entry lacks it."""
     facts: dict = {}
     check = entry.get("check")
@@ -372,7 +372,7 @@ def registry_facts(entry: dict) -> dict:
         if not isinstance(b, dict):
             continue
         tests = b.get("tests")
-        board = {"type": _text_or_none(b.get("type")), "result": _text_or_none(b.get("result"))}
+        board = {k: _text_or_none(b.get(k)) for k in ("type", "id", "result")}
         if isinstance(tests, dict):
             board["tests"] = {str(k): v for k, v in tests.items() if isinstance(v, str)}
         boards.append(board)

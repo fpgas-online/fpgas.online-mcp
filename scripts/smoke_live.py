@@ -4,7 +4,8 @@ Read-only by default: inventory of every site, board_status with the in-use chec
 pi-sw1-p2 and ps1 pi21, and, for each of those boards that is idle, claim -> connect -> run `hostname` ->
 release. `--power BOARD` (exact board id, e.g. welland:pi-sw1-p2) additionally does
 claim -> power_cycle -> release on that board; it changes the board, so run it only on purpose. The
-boards nobody may touch (PROTECTED) are refused. Exits 1 when any step failed.
+boards nobody may touch are refused: by name (PROTECTED) before anything else, and by what the board or
+Pi turns out to be (PROTECTED_SERIALS) before it is claimed. Exits 1 when any step failed.
 
 Uses the same path as the CLI: client.connect() starts the broker if needed. The holder is an
 isolated "smoke:<pid>". Run: uv run python scripts/smoke_live.py [--power BOARD]
@@ -33,6 +34,14 @@ PROTECTED = {
     "welland:pi-sw2-p14",
     "ps1:pi3",
     "ps1:pi7",
+}
+# The Tiny Tapeout boards among them by USB serial, which stays with the board: its name and its Pi can
+# change. Cycling a Pi cycles the board on it, so the Pi that carries one is refused too.
+PROTECTED_SERIALS = {
+    "fd1a167bd863a198",
+    "4df39a7a6856f86f",
+    "8c46329b33590ecb",
+    "a2961e5cac65b25f",
 }
 failures: list[str] = []
 
@@ -73,11 +82,43 @@ async def inventory(c: BrokerClient) -> None:
         print(f"    {r['more']}")
 
 
+def refusal(target: str, board: dict) -> str | None:
+    """Why --power must leave `target` alone, from its board_status, or None.
+
+    What cannot be told counts as a reason: a Pi that does not say which boards it carries may carry
+    a protected one. (ps1 never says it; its protected hosts are in PROTECTED by name.)
+    """
+    site = target.strip().partition(":")[0]
+    if site == "welland":
+        boards = board.get("boards")
+        if not boards:
+            return "it does not say which boards it carries"
+        serials = [b.get("id") for b in boards if str(b.get("type") or "TT").startswith("TT")]
+        if None in serials:  # other kinds may have none: a Fomu has no serial
+            return "it carries a Tiny Tapeout board, or one of unknown kind, that did not give its serial"
+    elif site == "tinytapeout":
+        serials = [board.get("usb_serial")]
+        host = board.get("host")
+        if None in serials or host is None:
+            return "its serial or its Pi is not known now"
+        if host in PROTECTED:
+            return f"it is on {host}, one of the boards never to touch"
+    else:
+        return None
+    found = sorted(PROTECTED_SERIALS.intersection(serials))
+    return f"it is or carries {', '.join(found)}, one of the boards never to touch" if found else None
+
+
 async def exercise(c: BrokerClient, board: str, power: bool) -> None:
     print(f"\n== {board} ==")
     r, err = await step("board_status (in-use check)", c, "board_status", board=board)
     if err or not r:
         print("    skipped: no status")
+        return
+    why = refusal(board, r["board"]) if power else None
+    if why:
+        print(f"    --power refuses {board}: {why}")
+        failures.append("power_cycle refused")
         return
     use = r.get("in_use") or {}
     print(f"    verdict: {use.get('verdict')}; signals: {use.get('signals')}")

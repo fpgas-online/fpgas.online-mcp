@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from fpgas_online_mcp.boards import registry_facts
 from fpgas_online_mcp.protocol import BrokerError
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "smoke_live.py"
@@ -54,3 +55,82 @@ def test_any_failed_step_exits_1(smoke, capsys, monkeypatch):
     monkeypatch.setattr(smoke, "connect", fake_connect)
     assert smoke.main([]) == 1
     assert "FAILED steps" in capsys.readouterr().out
+
+
+class StatusClient:
+    """Answers board_status with `board`; claims and power cycles are recorded, and answered as if they worked."""
+
+    broker_version = "x"
+
+    def __init__(self, board):
+        self.board = board
+        self.calls = []
+
+    async def call(self, op, **args):
+        self.calls.append(op)
+        if op == "board_status":
+            return {"board": self.board, "in_use": {"verdict": "idle", "signals": []}}
+        return {
+            "list_boards": {"sites": {}, "columns": ["condition"], "boards": []},
+            "claim_board": {"claim_id": "c1"},
+            "power_cycle": {"ok": True, "seconds_to_back": 1, "message": "", "steps": []},
+            "claims": {"claims": []},
+        }.get(op, {})
+
+    async def close(self):
+        pass
+
+
+def power(smoke, monkeypatch, target, **status):
+    if target.startswith("welland:"):
+        status = registry_facts(status)  # as the broker makes it from the Pi's registry entry
+    client = StatusClient({"id": target, **status})
+
+    async def fake_connect(holder):
+        return client
+
+    monkeypatch.setattr(smoke, "connect", fake_connect)
+    return smoke.main(["--power", target]), client.calls
+
+
+ARTY = {"type": "Arty A7", "id": "210319AB"}
+
+
+@pytest.mark.parametrize(
+    ("target", "status"),
+    [
+        # A protected board is plugged into the Pi that was named (also beside another board).
+        ("welland:pi-sw9-p1", {"boards": [{"type": "TT FPGA", "id": "fd1a167bd863a198"}]}),
+        ("welland:pi-sw9-p1", {"boards": [ARTY, {"type": "TT FPGA", "id": "8c46329b33590ecb"}]}),
+        # The board by a name the list does not know.
+        ("tinytapeout:new-name", {"usb_serial": "fd1a167bd863a198", "host": "welland:pi-sw9-p1"}),
+        # Another board, on a protected Pi.
+        ("tinytapeout:tt06", {"usb_serial": "de640cb1d3357125", "host": "welland:pi-sw2-p13"}),
+        # Nobody can tell what is cut off with it.
+        ("welland:pi-sw9-p1", {"boards": [{"type": "TT FPGA"}]}),
+        ("welland:pi-sw9-p1", {"boards": [ARTY, {"id": None}]}),
+        ("welland:pi-sw9-p1", {}),
+        ("tinytapeout:tt06", {"host": "welland:pi-sw9-p1"}),
+        ("tinytapeout:tt06", {"usb_serial": "de640cb1d3357125"}),
+    ],
+)
+def test_power_refuses_what_carries_a_protected_board(smoke, monkeypatch, capsys, target, status):
+    rc, calls = power(smoke, monkeypatch, target, **status)
+    assert rc == 1
+    assert "claim_board" not in calls and "power_cycle" not in calls
+    assert "refuses" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("target", "status"),
+    [
+        ("welland:pi-sw9-p1", {"boards": [ARTY]}),
+        ("welland:pi-sw1-p2", {"boards": [{"type": "Fomu", "id": None}]}),  # a Fomu has no serial
+        ("tinytapeout:tt06", {"usb_serial": "de640cb1d3357125", "host": "welland:pi-sw9-p1"}),
+        ("ps1:pi21", {}),  # ps1 does not say what a Pi carries: its protected ones are in the list by name
+    ],
+)
+def test_power_cycles_any_other_board(smoke, monkeypatch, target, status):
+    rc, calls = power(smoke, monkeypatch, target, **status)
+    assert rc == 0
+    assert calls.index("claim_board") < calls.index("power_cycle") < calls.index("release_board")
