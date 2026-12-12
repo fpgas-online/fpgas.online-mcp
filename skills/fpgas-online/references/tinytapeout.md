@@ -223,7 +223,8 @@ puts it back (from the daemon's code; not exercised live):
 2. Enable `tt_um_factory_test` (the SDK's start design; `jq` select by name as above). The Pi
    replaces the start design with the idle display only after the board has been quiet about 60
    s; it never replaces another design a visitor loaded, which then shows as
-   `idle_display.state` `left: <design>`.
+   `idle_display.state` `left: <design>`. If the board's list has no `tt_um_factory_test`, stop
+   here and tell the user which design you left enabled.
 3. Poll `status.json` every 10 s, at most 2 minutes, until `idle_display.state` is `loaded` and
    `clients` is `0`:
 
