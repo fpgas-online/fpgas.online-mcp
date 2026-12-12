@@ -377,7 +377,9 @@ def build_server(fe: Frontend) -> MCPServer:
             list_boards,
             "List every board on fpgas.online, including offline ones, one row per board: [id, type, condition, "
             "offered, last_seen] (see columns), plus local claims by board id (holder, expiry, whether the holder "
-            "is connected). Each site says how complete its list is and when it was read (as_of); conditions "
+            "is connected) and, under held, the boards somebody keeps from visitors (until, by, why: leave them "
+            "alone unless the user says it is theirs). Each site says how complete its list is and when it was "
+            "read (as_of); conditions "
             "lists the values to filter on. Filter by site, condition (e.g. 'missing') or board_type; a list "
             "longer than 8 KB is cut and says so. Fast (cached for up to a few minutes).",
             _hints(True, True, True, title="List boards"),

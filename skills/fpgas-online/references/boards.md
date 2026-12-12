@@ -38,7 +38,7 @@ the type for `Fomu`, `TT FPGA`, `TT chip`, `NeTV2`, `Acorn`, `PCIe card`.
 `condition` (four values):
 
 - `operational`: the machine is offered (checking in, and its FPGA check passed in the boot it
-  is running now).
+  is running now), unless `held` says that somebody keeps its board from visitors.
 - `checking`: it is checking in but its FPGA check has not finished this boot. Not offered;
   try again shortly.
 - `attention`: not offered and should be: its check failed or could not finish, or it has
@@ -46,8 +46,10 @@ the type for `Fomu`, `TT FPGA`, `TT chip`, `NeTV2`, `Acorn`, `PCIe card`.
 - `missing`: has not checked in for more than 6 hours (powered off, unplugged, or moved).
   `last_seen` says when.
 
-`offered` is `true` only for machines the site invites you to use, which is exactly the
-`operational` ones. Use only those. A board that is not offered may be in someone else's hands.
+`offered` is `true` only for machines the site invites you to use: the `operational` ones that
+are not held. `held` is null, or `{"until", "since", "by", "why"}`: the board works, and somebody is
+using it for maintenance until then. Leave a held board alone unless the user says it is theirs.
+Use only offered ones. A board that is not offered may be in someone else's hands.
 
 ### Pis welland does not offer
 

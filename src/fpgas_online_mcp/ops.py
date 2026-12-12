@@ -228,6 +228,7 @@ def _board_view(b: Board, claim: Claim | None, conn: Conn, full: bool = False) -
         "condition": b.condition,
         "offered": b.offered,
         "last_seen": _short(b.last_seen),
+        "held": b.held,
     }
     if full:
         view.update({"boot_id": b.boot_id, "usb_serial": b.usb_serial, "as_of": _short(b.as_of)})
@@ -399,6 +400,8 @@ async def op_list_boards(state: State, args: dict, conn: Conn) -> dict:
         mine = {str(b.id): _claim_view(claims[str(b.id)], conn) for b in shown if str(b.id) in claims}
         if mine:
             result["claims"] = mine
+        if held := {str(b.id): b.held for b in shown if b.held}:
+            result["held"] = held
         if n < len(chosen):
             result["more"] = f"… {len(chosen) - n} more boards not shown; filter with site, condition or board_type"
         return result

@@ -15,7 +15,7 @@ import pytest
 from test_broker import env  # noqa: F401  (fixture)
 from test_mcp import HERE, call, ok, stack  # noqa: F401  (fixture)
 
-from fpgas_online_mcp import client, inuse, mcp_server, paths
+from fpgas_online_mcp import cli, client, inuse, mcp_server, paths
 from fpgas_online_mcp.boards import BoardId
 from fpgas_online_mcp.client import BrokerError
 from fpgas_online_mcp.inuse import Verdict
@@ -436,3 +436,19 @@ async def test_board_status_without_the_in_use_check_still_says_not_offered(stac
         assert "not_offered" not in await c.call("board_status", board=UNOFFERED, check_use=False,
                                                  allow_unoffered=True)  # fmt: skip
         assert "not_offered" not in await c.call("board_status", board=OFFERED, check_use=False)
+
+
+async def test_the_list_names_the_boards_that_are_held(stack):  # noqa: F811
+    registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
+    hold = {"until": "2026-12-13T01:15:00+00:00", "since": "x", "by": "fo-acorn", "why": "a test"}
+    next(m for m in registry["machines"] if m["hostname"] == "pi-sw1-p2").update(offered=False, held=hold)
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+    async with broker() as c:
+        listed = await c.call("list_boards", site="welland")
+        others = await c.call("list_boards", site="ps1")
+        status = await c.call("board_status", board=OFFERED, check_use=False)
+    assert listed["held"] == {OFFERED: {"until": hold["until"], "by": "fo-acorn", "why": "a test"}}
+    assert "held" not in others
+    said = "held until 2026-12-13T01:15:00+00:00 by fo-acorn: a test"
+    assert f"{OFFERED}: {said}" in cli.fmt_boards(listed) and said in cli.fmt_status(status)
+    assert "held for maintenance until" in status["not_offered"]

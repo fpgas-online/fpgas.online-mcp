@@ -113,7 +113,8 @@ welland offers a Pi (lists it on `/fpgas/`, with a board page) only when its boo
 check passed. A Pi that is up but not offered (condition `attention`) still takes
 ssh; `board_status` and `claim_board` reach one with `allow_unoffered`, which an
 agent should pass only when the user asks for it (the Pi may be under
-maintenance). The claim keeps the setting for `connect`, `run` and `power_cycle`
+maintenance). `held` (`until`, `by`, `why`) says that somebody keeps the board from visitors
+for a while although it works: leave it alone unless the user says it is theirs. The claim keeps the setting for `connect`, `run` and `power_cycle`
 and shows it to everyone; the results carry an `offered_note`. Without it, nothing
 reaches such a Pi over ssh. `claim_board` refuses the option for a `missing` Pi,
 one on the setup port, and ps1 and Tiny Tapeout boards (`board_status` ignores

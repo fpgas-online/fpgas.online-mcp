@@ -74,6 +74,10 @@ def _port_text(p: dict) -> str:
     return f"{link}, PoE {p.get('poe_state') or 'unknown'}{watts}"
 
 
+def _held_text(hold: dict) -> str:
+    return "held until {until} by {by}: {why}".format(**hold)
+
+
 # --- formatters (result of the op -> text) --------------------------------------------------------
 
 
@@ -98,6 +102,7 @@ def fmt_boards(r: dict) -> str:
             ]
         )
     out = [table(["BOARD", "TYPE", "CONDITION", "OFFERED", "SEEN", "CLAIM"], rows)]
+    out += [f"{name}: {_held_text(hold)}" for name, hold in r.get("held", {}).items()]
     for site, info in sorted(r.get("sites", {}).items()):
         stale = " (stale)" if info.get("stale") else ""
         as_of = info.get("as_of")
@@ -115,6 +120,8 @@ def fmt_status(r: dict) -> str:
     for key in ("boot_id", "usb_serial", "last_seen", "as_of"):
         if b.get(key):
             lines.append(f"  {key}: {b[key]}")
+    if b.get("held"):
+        lines.append(f"  {_held_text(b['held'])}")
     if b.get("stale"):
         lines.append("  (site data is stale)")
     if b.get("boot_check"):
