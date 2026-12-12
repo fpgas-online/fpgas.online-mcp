@@ -24,6 +24,7 @@ result, not a failure: the timeline says how far the device got.
 import asyncio
 import time
 from collections.abc import Callable
+from datetime import datetime
 
 from .sites import SiteError
 
@@ -99,30 +100,58 @@ def port_state(row: dict) -> dict:
 
 
 def boot_records(row: dict) -> dict:
-    """The site's boot progress of the port: netboot_at, netboot_file, kernel_sent, leased_at. Empty where it has
-    none (an older site, or no record)."""
+    """The site's records of the port's boot, those it has: {"leased_at"} (an unregistered device's last lease)
+    and/or {"netboot_at", "netboot_file", "kernel_sent"}.
+
+    The file's name is no text of the device: the gateway records only files it has sent from its own tftp folder,
+    and of those only the main boot files."""
     boot = row.get("boot")
-    return {k: v for k, v in boot.items() if v is not None} if isinstance(boot, dict) else {}
+    if not isinstance(boot, dict):
+        return {}
+    records = {}
+    if _time(boot.get("leased_at")):
+        records["leased_at"] = boot["leased_at"]
+    if _time(boot.get("netboot_at")) and isinstance(boot.get("netboot_file"), str):
+        records |= {"netboot_at": boot["netboot_at"], "netboot_file": boot["netboot_file"]}
+        records["kernel_sent"] = boot.get("kernel_sent") is True
+    return records
 
 
-def boot_since(boot: dict, before: dict) -> dict:
-    """What is new in the port's boot records since `before`: {"leased_at"} and/or {"netboot_at", "netboot_file",
-    "kernel_sent"}."""
+def _time(value) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return at if at.tzinfo else None
+
+
+def boot_since(records: dict, before: dict) -> dict:
+    """The records of `records` that are not those of `before`."""
     new = {}
-    if boot.get("leased_at") != before.get("leased_at") and "leased_at" in boot:
-        new["leased_at"] = boot["leased_at"]
-    if boot.get("netboot_at") != before.get("netboot_at") and "netboot_at" in boot:
-        new |= {k: boot.get(k) for k in ("netboot_at", "netboot_file", "kernel_sent")}
+    if records.get("leased_at") != before.get("leased_at"):
+        new |= {k: v for k, v in records.items() if k == "leased_at"}
+    if records.get("netboot_at") != before.get("netboot_at"):
+        new |= {k: v for k, v in records.items() if k != "leased_at"}
     return new
 
 
-def boot_words(new: dict) -> str:
+def boot_words(new: dict, row: dict) -> str:
+    """What the records since the cycle say; `row` tells what the site would have recorded."""
     if "netboot_at" in new:
         kernel = "a kernel was sent" if new["kernel_sent"] else "no kernel"
-        return f"the last netboot file sent to the port was {new['netboot_file']} ({kernel})"
+        words = f"the last netboot file sent since the cycle was {new['netboot_file']} ({kernel})"
+        if "leased_at" in new and _time(new["leased_at"]) > _time(new["netboot_at"]):
+            words += ", and an address was leased after that"
+        return words
     if "leased_at" in new:
-        return "the device was leased an address and no netboot file sent to it is on record"
-    return "the site has no DHCP lease and no netboot file on record since the cycle"
+        return "an address was leased, and no netboot file is on record since the cycle"
+    if "boot" not in row:
+        return "the site does not say how far the boot got"
+    if isinstance(row["boot"], dict) and "leased_at" in row["boot"]:
+        return "no DHCP lease and no netboot file is on record since the cycle"
+    return (
+        "no netboot file is on record since the cycle"  # of a registered device's lease the port's records say nothing
+    )
 
 
 def check(row: dict, machines: list[dict], switch: int, port: int, override_reason: str | None) -> list[str]:
@@ -240,7 +269,7 @@ async def cycle_port(
     try:
         row, machines = await _read(sites, switch, port)
         known |= _by_serial(on_port(machines, row, switch, port))
-        records = boot_records(row)
+        records = boot_records(row)  # until now they may be of the boot that was cut off
     except (SiteError, PortRefused) as e:
         steps.append(f"not read again right after the toggle ({e}): a board that checked in just before it may count")
 
@@ -261,7 +290,7 @@ async def cycle_port(
         last, after, after_at = now, now, at
         was, boot = boot, boot_since(boot_records(row), records) or boot
         if boot != was:
-            timeline.append(f"+{at:.0f} s: {boot_words(boot)}")
+            timeline.append(f"+{at:.0f} s: {boot_words(boot, row)}")
         back = [m for m in on_port(machines, row, switch, port) if _is_back(m, known.get(str(m.get("serial"))))]
         if back:
             result["checked_in"] = f"welland:{back[0].get('hostname')}"
@@ -289,9 +318,8 @@ async def cycle_port(
         result["ok"] = True
         message = (
             f"the port was cycled, but no board checked in within {watched}; at +{after_at:.0f} s, the last "
-            f"reading, the device was at PoE {after['poe_state']}, {after['link']}; {boot_words(boot)}. Do not cycle "
-            "it again at once: "
-            "tell the user"
+            f"reading, the device was at PoE {after['poe_state']}, {after['link']}; {boot_words(boot, row)}. "
+            "Do not cycle it again at once: tell the user"
         )
     return {**result, "message": message, "after": after, "boot": boot, "timeline": timeline, "steps": steps}
 

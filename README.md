@@ -105,8 +105,9 @@ welland calls a Pi `missing` after 6 hours without a word from it, so a register
 that hung more recently still counts as live here: claim it (`allow_unoffered` when it is
 not offered, `override_reason` when its use cannot be checked) and use `power_cycle`. `ok` says that the switch cycled the port;
 `checked_in` names the board that came back, or is null. `boot` says how far the device got, as far as the
-site recorded it since the cycle: when it was leased an address, the last netboot file sent to the
-port, and whether a kernel was. It is empty when there is no such record.
+site recorded it since the cycle: when an address was leased (only for a device that is not
+registered), the last netboot file sent to the port, and whether a kernel was. It is empty when
+there is no such record.
 
 welland offers a Pi (lists it on `/fpgas/`, with a board page) only when its boot
 check passed. A Pi that is up but not offered (condition `attention`) still takes
