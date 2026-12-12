@@ -111,6 +111,11 @@ async def test_the_port_of_a_live_board_is_refused_even_with_an_override(conditi
     assert f"welland:{NAME}" in text and "power_cycle" in text
 
 
+async def test_the_port_of_an_offered_board_is_refused_whatever_its_condition():
+    text = await refused(Sites((row(), [pi("missing", offered=True)])), override_reason="the user said so")
+    assert f"welland:{NAME}" in text
+
+
 async def test_a_live_board_under_another_name_is_found_by_the_switch_page():
     machine = pi("operational", hostname="pi-sw1-p2")
     text = await refused(Sites((row(machines=[{"serial": "aa"}]), [machine])))
@@ -121,6 +126,7 @@ async def test_a_live_board_under_another_name_is_found_by_the_switch_page():
     ("change", "words"),
     [
         ({"role": "gateway trunk"}, "not a board port (gateway trunk)"),
+        ({"role": "uplink", "can_power": False}, "not a board port (uplink)"),
         ({"can_power": False, "power_title": "no PoE on this port"}, "no PoE on this port"),
         ({"poe_action": "on", "poe_state": "disabled"}, "switched off"),
     ],

@@ -5,7 +5,7 @@ that hung before it got an address has none of that; it has only its port. The s
 port, so this sends the same /snmp/toggle (off and on again, done by the site, so the port cannot be left
 off by a caller that dies) after checks that stand in for the in-use check:
 
-- a port of a live (not missing) board is refused: claim the board and use power_cycle;
+- a port of a live (not missing) or offered board is refused: claim the board and use power_cycle;
 - a port of a claimed board is refused;
 - a trunk or uplink, a port without PoE, and a port whose PoE is switched off are refused (somebody
   switched it off; a cycle would leave it on);
@@ -78,7 +78,7 @@ def check(row: dict, machines: list[dict], switch: int, port: int, override_reas
             "leave it on; ask the user"
         )
     here = on_port(machines, row, switch, port)
-    live = [m for m in here if m.get("condition") != "missing"]
+    live = [m for m in here if m.get("condition") != "missing" or m.get("offered") is True]
     for m in live:
         if m.get("setup_port") is not True:
             raise PortRefused(

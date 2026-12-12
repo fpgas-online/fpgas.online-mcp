@@ -7,7 +7,8 @@ with persistent ssh connections, claims, an "in use" check, power-cycling and a
 cache.
 
 This is for people and agents who *use* the boards. It is not for developing
-or administering the fpgas.online infrastructure.
+or administering the fpgas.online infrastructure (it does power-cycle a board, or a
+welland switch port, as the sites let every visitor do).
 
 ## Status
 
@@ -36,6 +37,16 @@ session runs the newest version on PyPI. The first launch downloads it and its
 dependencies, which can take a while; if Claude Code reports that the server
 timed out while starting, raise `MCP_TIMEOUT` (milliseconds, for example
 `MCP_TIMEOUT=60000 claude`) or simply restart once the download is done.
+
+The MCP server alone, without the skill, for every project of your Claude Code
+configuration (leave out `--scope user` for the current project only):
+
+```sh
+claude mcp add --scope user fpgas-online -- uvx fpgas-online-mcp@latest
+```
+
+The server needs no password, token or key: it reads the boards' public ssh login
+from the sites when it runs.
 
 Claude Code cloud sessions and other repositories: add the MCP server to the
 repository's `.mcp.json` (also needs `uv`):
