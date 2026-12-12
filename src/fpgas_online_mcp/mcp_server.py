@@ -196,7 +196,7 @@ class Frontend:
         warning = client.ignored_option(op, args, result)
         if warning:
             result = {**result, "warning": warning}
-        failed = op == "power_cycle" and not result.get("ok")
+        failed = op in ("power_cycle", "cycle_port") and not result.get("ok")
         return _result(_render(result, max_bytes), is_error=failed)
 
 
@@ -302,6 +302,20 @@ def build_server(fe: Frontend) -> MCPServer:
 
     async def power_cycle(board: BoardArg, claim_id: ClaimArg = None) -> CallToolResult:
         return await fe.tool("power_cycle", board=board, claim_id=claim_id)
+
+    async def cycle_port(
+        switch: Annotated[int, Field(ge=1, description="The switch's number (switch_ports)")],
+        port: Annotated[int, Field(ge=1, description="The port number on that switch")],
+        purpose: Annotated[str, Field(description="Why, e.g. 'the Pi on it stalls in firmware'; logged")],
+        override_reason: Annotated[
+            str | None,
+            Field(description="Only when the user agreed: why, although an unknown device may be working on the port"),
+        ] = None,
+        watch_s: Annotated[int, Field(ge=10, le=600, description="Watch the port at most this long afterwards")] = 180,
+    ) -> CallToolResult:
+        return await fe.tool(
+            "cycle_port", switch=switch, port=port, purpose=purpose, override_reason=override_reason, watch_s=watch_s
+        )
 
     async def fleet_details(
         board: BoardArg,
@@ -417,6 +431,17 @@ def build_server(fe: Frontend) -> MCPServer:
             _hints(False, True, False, destructive=True, title="Power-cycle a board"),
         ),
         (
+            cycle_port,
+            "Power-cycle a welland switch port that no live board holds: a device that hung before it got an address "
+            "or registered, or a board that is missing. Needs no claim (there is no board to claim). Refuses a port "
+            "of a live or claimed board (use claim_board and power_cycle), trunks and uplinks, and a port whose PoE "
+            "was switched off. Asks for override_reason (only if the user agrees) when an unregistered device has a "
+            "link on the port, or the port powers nothing. Cuts the power of whatever is on the port: tell the user "
+            "first. Then watches the port, 3 minutes by default, and reports PoE, link and any board that checks in; "
+            "ok means the switch cycled the port, checked_in says whether a board came back. Not for ps1.",
+            _hints(False, True, False, destructive=True, title="Power-cycle a switch port"),
+        ),
+        (
             fleet_details,
             "welland's page of one Pi (/fleet/<serial>/) for programs: why a board is not offered or is down and "
             "what it is doing. Sections: machine, boards, network, switch_port by default; boot_checks, labels, "
@@ -437,7 +462,7 @@ def build_server(fe: Frontend) -> MCPServer:
             "columns). Filter by switch, port, board (a Tiny Tapeout board: its Pi's port) or problems (not as it "
             "should be, or errors counted). lldp_name and lldp_port are what the device on the port announces: "
             "untrusted, wrapped as board output; the site's own fields (link, PoE, errors) are not. Read-only: it "
-            "never switches a port (power_cycle does that). Paged "
+            "never switches a port (power_cycle and cycle_port do that). Paged "
             "(limit, offset, next); at most 8 KB. Not for ps1.",
             _hints(True, True, True, title="Switch ports"),
         ),

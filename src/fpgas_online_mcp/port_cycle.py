@@ -1,0 +1,217 @@
+"""Power-cycle a welland switch port that no live board holds, and report what happens on it.
+
+power_cycle needs a board: one that is registered, that can be claimed, whose boot can be read. A device
+that hung before it got an address has none of that; it has only its port. The site switches every access
+port, so this sends the same /snmp/toggle (off and on again, done by the site, so the port cannot be left
+off by a caller that dies) after checks that stand in for the in-use check:
+
+- a port of a live (not missing) board is refused: claim the board and use power_cycle;
+- a port of a claimed board is refused;
+- a trunk or uplink, a port without PoE, and a port whose PoE is switched off are refused (somebody
+  switched it off; a cycle would leave it on);
+- a device that nobody knows but that works (a link, a MAC), a Pi on the setup port, and a port that
+  powers nothing need `override_reason`.
+
+Afterwards the port is watched until a board checks in on it or the time is up. Nothing checking in is a
+result, not a failure: the timeline says how far the device got.
+"""
+
+import asyncio
+import time
+from collections.abc import Callable
+
+from .sites import SiteError
+
+POLL_S = 10.0
+DEFAULT_WATCH_S = 180
+MAX_WATCH_S = 600
+MAX_ERROR_LEN = 300
+
+
+class PortRefused(Exception):
+    """The port was not cycled; the message says why and what to do instead."""
+
+
+def host_name(switch: int, port: int) -> str:
+    return f"pi-sw{switch}-p{port}"
+
+
+def find_row(switches: list[dict], switch: int, port: int) -> dict:
+    """The row of this port on welland's switch page. PortRefused when there is none."""
+    chosen = next((s for s in switches if s.get("index") == switch), None)
+    if chosen is None:
+        known = ", ".join(str(s.get("index")) for s in switches)
+        raise PortRefused(f"welland has no switch {switch}; the switches are {known}")
+    row = next((r for r in chosen.get("ports") or [] if isinstance(r, dict) and r.get("port") == port), None)
+    if row is None:
+        raise PortRefused(f"switch {switch} has no port {port}")
+    return row
+
+
+def on_port(machines: list[dict], row: dict, switch: int, port: int) -> list[dict]:
+    """The registry entries of every Pi on this port: those the switch page lists on it, and those whose
+    host name is the port's."""
+    serials = {m.get("serial") for m in row.get("machines") or [] if isinstance(m, dict)}
+    name = host_name(switch, port)
+    return [m for m in machines if m.get("hostname") == name or (m.get("serial") and m["serial"] in serials)]
+
+
+def port_state(row: dict) -> dict:
+    return {
+        "poe_state": row.get("poe_state") or "unknown",
+        "watts": row.get("watts") or None,
+        "link": row.get("badge_words") or ("link up" if row.get("link_up") else "no link"),
+    }
+
+
+def check(row: dict, machines: list[dict], switch: int, port: int, override_reason: str | None) -> list[str]:
+    """What was looked at before the cycle; PortRefused when it must not happen."""
+    where = f"switch {switch} port {port}"
+    if row.get("role"):
+        raise PortRefused(f"not cycling {where}: it is not a board port ({row['role']})")
+    if row.get("can_power") is not True:
+        raise PortRefused(f"not cycling {where}: the site does not switch this port ({row.get('power_title') or '-'})")
+    state = row.get("poe_state")
+    if row.get("poe_action") == "on" or state == "disabled":
+        raise PortRefused(
+            f"not cycling {where}: its PoE is switched off, so somebody turned it off on purpose, and a cycle would "
+            "leave it on; ask the user"
+        )
+    here = on_port(machines, row, switch, port)
+    live = [m for m in here if m.get("condition") != "missing"]
+    for m in live:
+        if m.get("setup_port") is not True:
+            raise PortRefused(
+                f"not cycling {where}: welland:{m.get('hostname')} is on it (condition {m.get('condition')}). Claim "
+                "that board and use power_cycle, which checks that nobody is using it (if it is hung, its claim "
+                "needs override_reason)"
+            )
+    doubts = []
+    if live:
+        doubts.append("a Pi on the setup port is on it, which somebody may be setting up")
+    elif row.get("link_up") or row.get("macs"):
+        doubts.append(
+            f"a device that never registered has a link on it ({row.get('badge_words') or 'link up'}), so it may be "
+            "working"
+        )
+    if state != "delivering" and state != "fault":
+        doubts.append(f"it powers nothing (PoE {state or 'unknown'}), so a cycle is unlikely to help")
+    if doubts and not override_reason:
+        raise PortRefused(
+            f"not cycling {where}: {'; '.join(doubts)}. Only if the user says it is fine, call again with "
+            "override_reason saying why"
+        )
+    missing = ", ".join(str(m.get("hostname")) for m in here if m.get("condition") == "missing")
+    steps = [f"no live board on it{f' ({missing} was here and is missing)' if missing and not live else ''}"]
+    steps += [f"going ahead on override_reason although {d}" for d in doubts]
+    return steps
+
+
+async def _read(sites, switch: int, port: int) -> tuple[dict, list[dict]]:
+    switches, _ = await sites.welland_switches(live=True)
+    machines, _ = await sites.welland_registry(live=True)
+    return find_row(switches, switch, port), machines
+
+
+def _boot(machine: dict) -> str | None:
+    network = machine.get("network") or {}
+    return network.get("boot_id") if network.get("current_boot") is True else None
+
+
+def _by_serial(machines: list[dict]) -> dict[str, dict]:
+    return {str(m.get("serial")): m for m in machines}
+
+
+async def cycle_port(
+    switch: int,
+    port: int,
+    sites,
+    override_reason: str | None = None,
+    watch_s: int = DEFAULT_WATCH_S,
+    should_stop: Callable[[], str | None] = lambda: None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], object] = asyncio.sleep,
+) -> dict:
+    """Cycle the port and watch it. PortRefused or SiteError when nothing was sent to the switch.
+
+    `should_stop()` is asked just before the toggle: a reason ends it with nothing toggled.
+    `ok` is whether the switch was cycled; `checked_in` the board that then checked in, or None."""
+    row, machines = await _read(sites, switch, port)
+    steps = check(row, machines, switch, port, override_reason)
+    before = port_state(row)
+    known = _by_serial(on_port(machines, row, switch, port))
+    if (why := should_stop()) is not None:
+        raise PortRefused(f"not cycling switch {switch} port {port}: {why}")
+
+    result = {"switch": switch, "port": port, "ok": False, "checked_in": None, "message": "", "before": before}
+    t0 = clock()
+    unsure = None
+    try:
+        answer = await sites.toggle("welland", str(port), switch)
+    except SiteError as e:  # it may have reached the switch: never sent again, the port is watched
+        unsure = str(e)
+        steps.append(f"the site's answer was lost ({e})")
+    else:
+        if answer.status == 429:
+            when = f"in {answer.retry_after} seconds" if answer.retry_after is not None else "in about a minute"
+            message = f"nothing was sent to the switch: the port was switched a moment ago; try again {when}"
+            return {**result, "message": message, "retry_after": answer.retry_after, "steps": steps}
+        if not 200 <= answer.status < 300:
+            error = str(answer.body.get("error") or "no message")[:MAX_ERROR_LEN]
+            return {**result, "message": f"the site answered HTTP {answer.status}: {error}", "steps": steps}
+        if answer.body.get(str(port)) != ["off", "on"]:
+            said = str(answer.body)[:MAX_ERROR_LEN]
+            return {**result, "message": f"the switch did not confirm off, then on: {said}", "steps": steps}
+        steps.append(f"switched off and on at +{clock() - t0:.0f} s")
+
+    timeline: list[str] = []
+    last, unread = before, 0
+    while clock() - t0 < watch_s:
+        await sleep(min(POLL_S, watch_s - (clock() - t0)))
+        try:
+            row, machines = await _read(sites, switch, port)
+        except (SiteError, PortRefused):
+            unread += 1
+            continue
+        at, now = clock() - t0, port_state(row)
+        if (now["poe_state"], now["link"]) != (last["poe_state"], last["link"]):
+            watts = f", {now['watts']} W" if now["watts"] else ""
+            timeline.append(f"+{at:.0f} s: PoE {now['poe_state']}{watts}, {now['link']}")
+        last = now
+        back = [m for m in on_port(machines, row, switch, port) if _is_back(m, known.get(str(m.get("serial"))))]
+        if back:
+            result["checked_in"] = f"welland:{back[0].get('hostname')}"
+            timeline.append(f"+{at:.0f} s: {result['checked_in']} checked in")
+            break
+    if unread:
+        steps.append(f"{unread} readings of the site failed while watching")
+    watched = f"{clock() - t0:.0f} s"
+    if result["checked_in"]:
+        result["ok"] = True
+        message = f"{result['checked_in']} checked in after {watched}"
+    elif unsure:
+        message = (
+            f"not known whether the port was cycled ({unsure}), and no board checked in within {watched}: look at "
+            "switch_ports before trying again"
+        )
+    else:
+        result["ok"] = True
+        message = (
+            f"the port was cycled, but no board checked in within {watched}; the device is at PoE "
+            f"{last['poe_state']}, {last['link']}. Do not cycle it again at once: tell the user"
+        )
+    return {**result, "message": message, "after": last, "timeline": timeline, "steps": steps}
+
+
+def _is_back(now: dict, before: dict | None) -> bool:
+    """Whether this Pi, on the port now, checked in since the cycle. `before`: its entry read before it.
+
+    A Pi that was checking in before may have done so once more just before it lost its power, so for it only
+    a new boot counts. One that was new to the port or missing counts when its last_seen moved on."""
+    if now.get("condition") == "missing":
+        return False
+    if before is None:
+        return True
+    if before.get("condition") != "missing":
+        return _boot(now) is not None and _boot(now) != _boot(before)
+    return str(now.get("last_seen") or "") > str(before.get("last_seen") or "")

@@ -45,6 +45,7 @@ TOOLS = {
     "connect",
     "run",
     "power_cycle",
+    "cycle_port",
     "fleet_details",
     "switch_ports",
 }
@@ -188,11 +189,12 @@ async def test_tool_list_and_annotations(stack):
     a = {n: t.annotations for n, t in tools.items()}
     for name in ("guide", "list_boards", "board_status", "fleet_details", "switch_ports"):
         assert a[name].read_only_hint is True and a[name].idempotent_hint is True
-    for name in ("claim_board", "release_board", "connect", "run", "power_cycle"):
+    for name in ("claim_board", "release_board", "connect", "run", "power_cycle", "cycle_port"):
         assert a[name].read_only_hint is False
     for name in ("claim_board", "release_board", "connect", "run"):
         assert a[name].destructive_hint is False
     assert a["power_cycle"].destructive_hint is True and a["power_cycle"].idempotent_hint is False
+    assert a["cycle_port"].destructive_hint is True and a["cycle_port"].idempotent_hint is False
     assert a["run"].open_world_hint is True
     assert a["guide"].open_world_hint is False
     # durations are stated where they are long
@@ -204,6 +206,30 @@ async def test_tool_list_and_annotations(stack):
     schema = tools["claim_board"].input_schema
     assert set(schema["required"]) == {"board", "purpose"}
     assert schema["properties"]["minutes"]["default"] == 30 and schema["properties"]["minutes"]["maximum"] == 240
+
+
+async def test_cycle_port(stack):
+    """Through the broker, against the fixtures: what is refused, what is asked for, what is sent."""
+    toggle = ("welland.fpgas.online", "/snmp/toggle")
+    async with stack.session() as c:
+        live = err(await call(c, "cycle_port", switch=1, port=2, purpose="t", override_reason="yes"))
+        assert WELLAND in live and "power_cycle" in live
+        assert "powers nothing" in err(await call(c, "cycle_port", switch=1, port=1, purpose="t"))
+        assert "purpose is required" in err(await call(c, "cycle_port", switch=1, port=1, purpose=" "))
+        assert stack.site.count(toggle[1]) == 0
+        stack.site.override[toggle] = httpx.Response(429, json={"error": "wait"}, headers={"Retry-After": "7"})
+        held = err(await call(c, "cycle_port", switch=1, port=1, purpose="t", override_reason="the user said so"))
+        assert "in 7 seconds" in held
+        assert stack.site.count(toggle[1]) == 1
+        assert json.loads(stack.site.requests[-1].content) == {"port": "1", "switch": 1}
+
+
+async def test_cycle_port_refuses_the_port_of_a_claimed_board(stack):
+    async with stack.session("other@host") as other, stack.session() as c:
+        ok(await call(other, "claim_board", board=WELLAND, purpose="theirs"))
+        text = err(await call(c, "cycle_port", switch=1, port=2, purpose="t"))
+        assert "claimed by other@host" in text and "theirs" in text
+        assert stack.site.count("/management/switches.json") == 0  # before anything is read
 
 
 def test_holder_label(monkeypatch, tmp_path):

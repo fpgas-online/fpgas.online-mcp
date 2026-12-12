@@ -25,6 +25,11 @@ seconds since the toggle, read over ssh together with its boot id. That it answe
 enough on its own. If it does not come back, see the last section: do not
 cycle it again.
 
+A welland device that never got as far as a board entry, or a board that is `missing`, has
+no boot to read and cannot be claimed. With the MCP tools, `cycle_port` cycles its switch
+port (`switch_ports` shows which: `delivering` with no link is a device that has power but
+is stuck). It refuses the port of a live board.
+
 By hand, the same check for welland or ps1 (`A` and `T0` as below):
 
 ```sh
