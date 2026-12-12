@@ -51,7 +51,7 @@ if [ -n "$up" ] && [ "$up" -lt $(( $(date +%s) - T0 )) ]; then echo "back: up $u
    ```sh
    H=pi-sw1-p2; A=fo-welland-pi-sw1-p2
    B=$(curl -sS -A fpgas-online-skill https://welland.fpgas.online/fleet/registry.json |
-     jq -r --arg h "$H" '[.machines[] | select(.hostname == $h) | select(.network.current_boot == true) | .network.boot_id] | last') || B=
+     jq -r --arg h "$H" '[.machines[] | select(.hostname == $h) | select(.network.current_boot == true) | .network.boot_id] | last // empty') || B=
    case "$B" in ''|null) echo "no boot id; stop" >&2; false;; *) echo "$B";; esac
    ssh -O exit "$A"               # prints "Exit request sent."
    ```
@@ -195,7 +195,7 @@ welland: the registry's `network.boot_id` changes when the Pi has booted and che
 back=
 for i in $(seq 1 30); do
   id=$(curl -sS --max-time 10 -A fpgas-online-skill https://welland.fpgas.online/fleet/registry.json |
-    jq -r --arg h "$H" '[.machines[] | select(.hostname == $h) | select(.network.current_boot == true) | .network.boot_id] | last') || id=
+    jq -r --arg h "$H" '[.machines[] | select(.hostname == $h) | select(.network.current_boot == true) | .network.boot_id] | last // empty') || id=
   if [ -n "$id" ] && [ "$id" != null ] && [ "$id" != "$B" ] && ssh -o ConnectTimeout=5 "$A" 'uname -n'; then
     back=yes; echo "back after $(( $(date +%s) - T0 )) s, new boot $id"; break
   fi
@@ -216,7 +216,7 @@ for i in $(seq 1 30); do
   fi
   sleep 10
 done
-[ -n "$back" ] || { echo "NOT restarted/back after 5 min: boot id still ${id:-unreachable}" >&2; false; }
+[ -n "$back" ] || { echo "NOT restarted/back: boot id still ${id:-unreachable}" >&2; false; }
 ```
 
 Measured on ps1 `pi21`: the toggle answered `["off","on"]` but the boot id (and
@@ -238,7 +238,7 @@ for i in $(seq 1 30); do
     back=yes; echo "back after $(( $(date +%s) - T0 )) s, daemon up $u s"; break
   fi
 done
-[ -n "$back" ] || { echo "NOT restarted/back after 5 min: daemon uptime ${u:-unreachable}, was $U at T0" >&2; false; }
+[ -n "$back" ] || { echo "NOT restarted/back: daemon uptime ${u:-unreachable}, was $U at T0" >&2; false; }
 ```
 
 ### Measured return times (2026-11-24)
