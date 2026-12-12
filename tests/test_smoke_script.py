@@ -18,7 +18,16 @@ def smoke():
     return module
 
 
-@pytest.mark.parametrize("board", ["tinytapeout:fpga-1", "welland:pi-sw2-p13", "ps1:pi7"])
+@pytest.mark.parametrize(
+    "board",
+    [
+        "tinytapeout:fpga-1",
+        "tinytapeout:fpga-2",  # these two are one board: the older name leads to it too
+        "tinytapeout:tt-fd1a167bd863a198",
+        "welland:pi-sw2-p13",
+        "ps1:pi7",
+    ],
+)
 def test_power_refuses_protected_boards(smoke, board, capsys, monkeypatch):
     def no_connect(*a, **k):
         raise AssertionError("must not connect")
