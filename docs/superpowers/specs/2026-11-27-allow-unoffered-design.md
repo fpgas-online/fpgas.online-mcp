@@ -49,7 +49,7 @@ available, don't treat it like a secret").
    "poe_state", "watts"}` for the Pi's port from switches.json (cached like the registry, 60 s);
    omitted when unreadable. Never call any switch or PoE action from it.
    Also, from the registry already read: `"boot_check": {"result", "at"}` plus each board's
-   `type`, `result` and `tests` (the registry's `boards[]`), and `"fleet_page":
+   `type`, `id`, `result` and `tests` (the registry's `boards[]`), and `"fleet_page":
    "https://welland.fpgas.online/fleet/<serial>/"` (the human page with the boot check history,
    events of this boot and kernel console). Keep board_status within its size limit: cut the
    tests first, never the verdict.
