@@ -57,12 +57,12 @@ _VERDICT = re.compile(r"^verdict: (idle|in use|unknown.*)$")
 #   tmux unexpected     -> "tmux: unexpected: <text>"
 #   who line unparsed   -> "  pts/N <host> idle >= ? s"
 #   own login not found -> "  could not find your own login in the process list"
-#   `ss ... | awk ... || unknown=1` -> prints nothing (and only fires when awk itself fails, since
-#     a pipeline's status is awk's). This one cannot be detected from the output; a missing `ss`
-#     is covered by the missing-tool line. Truncated output is handled separately (never idle).
+#   a command failed    -> "could not check: <what>"
+# Truncated output is handled separately (never idle).
 _UNKNOWN_MARKERS = (
     re.compile(r"^missing tool on host: "),
     re.compile(r"^tmux: unexpected: "),
+    re.compile(r"^could not check: "),
     re.compile(r"^\s+pts/\S+ \S+ idle >= \? s$"),
     re.compile(r"^\s+could not find your own login"),
 )
@@ -342,18 +342,21 @@ async def _check_tt(board: Board, sites, claim: Claim | None, clock, sleep, now)
 
 
 async def _check_tt_clients(board: Board, sites, clock, sleep) -> Verdict:
-    """Chip boards: idle only when `clients` (serial clients) is 0 on two reads at least TT_MIN_GAP_S
-    apart. `idle_display.state` is not used (a chip board always says 'not an fpga board')."""
+    """Chip boards: idle only when `clients` (serial clients) is 0 and `idle_display.state` is not 'in use' on
+    two reads at least TT_MIN_GAP_S apart. The daemon says 'in use' of any board, also while it is busy on the
+    board or holds a visitor back, who is not in `clients` yet; its other states are about FPGA boards only."""
     first_ok: float | None = None
     for _ in range(TT_MAX_READS):
         status, entry = await sites.tt_status(board.name, live=True)
         if (why := _usable_status(status, entry)) is not None:
             return _verdict("unknown", [why])
-        _, clients = _tt_state(status)
+        state, clients = _tt_state(status)
         if clients is None:
             return _verdict("unknown", ["status.json has no usable clients count"])
         if clients > 0:
             return _verdict("in use", [f"{clients} serial client(s) connected"])
+        if state == "in use":
+            return _verdict("in use", ["idle_display.state is 'in use'"])
         t = clock()
         if first_ok is not None and t - first_ok >= TT_MIN_GAP_S:
             return _verdict("idle", [])

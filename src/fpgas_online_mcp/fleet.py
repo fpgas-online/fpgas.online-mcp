@@ -60,6 +60,7 @@ PORT_DETAIL = {
     "vlan": "vlan_title",
     "gateway_interface": "gw_title",
     "site_can_switch_power": "can_power",
+    "boot": "boot",  # the last netboot file sent to the port, and for an unregistered device its last lease
 }
 MAX_MACS = 20  # in the detail: an uplink has every MAC of the fleet
 MAX_DETAIL_TEXT = 400  # characters of one text in the detail: an uplink lists every VLAN

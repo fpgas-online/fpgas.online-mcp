@@ -22,11 +22,12 @@ AWKS = [a for a in ("mawk", "gawk", "busybox") if shutil.which(a)]
 # the fake `ps` walks /proc/<pid>/stat to print the script's own process chain
 pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs Linux /proc for the fake ps")
 
-# `ps -u ... -o pid=,ppid=,etimes=,args=`: the script finds its own login by walking up from `$$` to an
+# `ps -A -o pid=,ppid=,etimes=,args=`: the script finds its own login by walking up from `$$` to an
 # `sshd-session: pi@...` line, so the fake prints the real chain of the script's processes up to the
 # test process, which it calls the sshd of this login, then the extra lines of the case.
 FAKE_PS = r"""#!/bin/sh
-if [ "$1" = -A ]; then cat "$FAKE/ps_a"; exit 0; fi
+[ "$1" = -A ] || { echo "fake ps: $*" >&2; exit 2; }
+if [ "$3" = ppid=,args= ]; then cat "$FAKE/ps_a"; [ ! -f "$FAKE/ps_a.fails" ]; exit; fi
 p=$$
 while [ -n "$p" ] && [ "$p" != 0 ]; do
   pp=$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$p/stat")
@@ -35,6 +36,7 @@ while [ -n "$p" ] && [ "$p" != 0 ]; do
   p=$pp
 done
 cat "$FAKE/ps_u"
+[ ! -f "$FAKE/ps_u.fails" ]
 """
 
 FAKE_TMUX = r"""#!/bin/sh
@@ -68,12 +70,20 @@ def run_script(
     who: str = "",
     uploads_age_s: int | None = None,
     now: int | None = None,
+    errors: dict[str, str] | None = None,
+    fails: tuple[str, ...] = (),
+    tty_age_s: int = 4000,
+    awk_fails_at: int = 0,
+    uploads_link: bool = False,
 ) -> str:
-    """Run the shipped script with fake tools. Times in the fake outputs are `{now-N}` templates."""
+    """Run the shipped script with fake tools. Times in the fake outputs are `{agoN}` templates.
+
+    `errors`: what tmux says when `clients` or `panes` fails. `fails`: tools (who, ss, ps_a, find,
+    stat, sort, tail) that exit 1. `tty_age_s`: the age of the last key press that stat reads from pts/0."""
     now = int(time.time()) if now is None else now
     fake, bin_, home = scratch / "fake", scratch / "bin", scratch / "home"
     for d in (fake, bin_, home):
-        d.mkdir()
+        d.mkdir(parents=True)
 
     def fill(s: str) -> str:
         return re.sub(r"\{ago(\d+)\}", lambda m: str(now - int(m[1])), s)
@@ -86,23 +96,40 @@ def run_script(
         files["clients"] = clients
     for name, text in files.items():
         (fake / name).write_text(fill(text))
+    for name, text in (errors or {}).items():
+        (fake / f"{name}.err").write_text(text)
+    for name in fails:
+        (fake / f"{name}.fails").touch()
     tools = {
         "tmux": FAKE_TMUX,
         "ps": FAKE_PS,
-        "who": '#!/bin/sh\ncat "$FAKE/who"\n',
-        "ss": '#!/bin/sh\ncat "$FAKE/ss"\n',
+        "who": '#!/bin/sh\ncat "$FAKE/who"; [ ! -f "$FAKE/who.fails" ]\n',
+        "ss": '#!/bin/sh\ncat "$FAKE/ss"; [ ! -f "$FAKE/ss.fails" ]\n',
+        "find": f'#!/bin/sh\n{shutil.which("find")} "$@"; r=$?; [ ! -f "$FAKE/find.fails" ] && exit $r\n',
+        "stat": f'#!/bin/sh\n[ "$3" = /dev/pts/0 ] && [ ! -f "$FAKE/stat.fails" ] && echo {now - tty_age_s}\n',
         "date": f"#!/bin/sh\necho {now}\n",
     }
-    if awk == "busybox":
-        tools["awk"] = '#!/bin/sh\nexec busybox awk "$@"\n'
-    else:
-        tools["awk"] = f'#!/bin/sh\nexec {shutil.which(awk)} "$@"\n'
+    for name in {"sort", "tail"} & set(fails):
+        tools[name] = "#!/bin/sh\ncat > /dev/null\nexit 126\n"
+    # the fake ps uses the real awk, so only the script's own calls are counted. Each call takes the next number by
+    # making a directory: calls in one pipeline can start together
+    real_awk = "busybox awk" if awk == "busybox" else shutil.which(awk)
+    tools["awk"] = f"""#!/bin/sh
+n=1
+until mkdir "$FAKE/awk.$n" 2> "$FAKE/mkdir.$$"; do n=$((n+1)); [ "$n" -lt 200 ] || exit 2; done
+echo "$n" >> "$FAKE/awk_calls"
+[ "$n" != {awk_fails_at} ] || {{ cat > /dev/null; exit 126; }}
+exec {real_awk} "$@"
+"""
+    tools["ps"] = FAKE_PS.replace("$(awk ", f"$({real_awk} ")
     for name, text in tools.items():
         (bin_ / name).write_text(text)
         (bin_ / name).chmod(0o755)
     if uploads_age_s is not None:
         up = home / "Uploads"
-        up.mkdir()
+        if uploads_link:
+            up.symlink_to(scratch / "elsewhere")
+        (scratch / "elsewhere" if uploads_link else up).mkdir()
         (up / "design.bit").write_text("x")
         for p in (up / "design.bit", up):
             os.utime(p, (now - uploads_age_s, now - uploads_age_s))
@@ -132,6 +159,94 @@ def test_nothing_running_is_idle(scratch, awk):
     out = run_script(scratch, awk, clients=None)
     assert verdict_of(out) == "verdict: idle", out
     assert inuse.parse_script_output(out) == ("idle", [])
+
+
+# --- a check that fails is never "idle" --------------------------------------------------------------
+
+DENIED = "error connecting to /tmp/tmux-1000/default (Permission denied)\n"
+
+
+@pytest.mark.parametrize(
+    ("case", "says"),
+    [
+        ({"errors": {"clients": DENIED}}, "tmux: unexpected: error connecting"),
+        ({"errors": {"panes": DENIED}}, "could not check: tmux windows (error connecting"),
+        ({"errors": {"panes": "server exited unexpectedly\n"}}, "could not check: tmux windows (server exited"),
+        ({"fails": ("who",)}, "could not check: ssh terminals (who failed)"),
+        ({"fails": ("ps_a",)}, "could not check: running programs (ps failed)"),
+        ({"fails": ("ps_u",)}, "could not check: commands of other logins (ps failed)"),
+        ({"fails": ("ss",)}, "could not check: ssh connections (ss failed)"),
+        ({"fails": ("find",), "uploads_age_s": 4000}, "could not check: ~/Uploads (find failed)"),
+        ({"fails": ("sort",), "uploads_age_s": 10}, "could not check: ~/Uploads (no time read)"),
+        ({"fails": ("tail",), "uploads_age_s": 10}, "could not check: ~/Uploads (no time read)"),
+        ({"ps_a": "9 sshd-session: pi@pts/0\n", "fails": ("stat",)}, "pts/0 (not-in-who) idle >= ? s"),
+        ({"who": "pi pts/0 2026-12-12 09:00   ?   77 (1.2.3.4)\n"}, "pts/0 (1.2.3.4) idle >= ? s"),
+    ],
+)  # fmt: skip
+def test_a_failed_check_is_unknown_and_named(scratch, awk, case, says):
+    out = run_script(scratch, awk, **case)
+    assert verdict_of(out) == "verdict: unknown (treat as in use)", out
+    verdict, signals = inuse.parse_script_output(out)
+    assert verdict == "unknown" and any(says in s for s in signals), signals
+
+
+@pytest.mark.parametrize(("age", "want"), [(10, "in use"), (4000, "idle")])
+@pytest.mark.parametrize("who", ["", "pi pts/3 2026-12-12 09:00 01:00 77 (1.2.3.4)\n"])
+def test_a_terminal_that_who_does_not_list_has_the_time_of_its_last_key_press(scratch, awk, who, age, want):
+    out = run_script(
+        scratch, awk, ps_a="9 sshd: pi@pts/0,pts/3\n" if who else "9 sshd: pi@pts/0\n", who=who, tty_age_s=age
+    )
+    assert verdict_of(out) == f"verdict: {want}" and f"  pts/0 (not-in-who) idle >= {age} s" in out, out
+
+
+BUSY = {
+    "clients": "{ago10} /dev/pts/1 default-0\n",
+    "panes": "50 {ago10} openFPGALoader\n",
+    "ps_a": "9 sshd: pi@pts/0\n",  # not in who; run with a key press 10 s ago
+    "who": "pi pts/3 2026-12-12 09:00 . 77 (1.2.3.4)\n",
+    "ps_u": "70 1 50 sshd: pi@notty\n71 70 9 openFPGALoader x.bit\n",
+}
+
+
+@pytest.mark.parametrize("signal", BUSY)
+def test_no_single_awk_failure_hides_a_busy_board(scratch, signal):
+    """The n-th awk of the script fails, for every n: a board with one sign of use is never idle."""
+    case, awk = {signal: BUSY[signal], "tty_age_s": 10}, AWKS[0]
+    assert verdict_of(run_script(scratch / "0", awk, **case)) == "verdict: in use"
+    ran = len((scratch / "0/fake/awk_calls").read_text().splitlines())
+    assert ran > 8
+    for n in range(1, ran + 1):
+        out = run_script(scratch / str(n), awk, awk_fails_at=n, **case)
+        assert verdict_of(out) != "verdict: idle", (n, out)
+        assert inuse.parse_script_output(out)[0] != "idle", (n, out)
+
+
+def test_a_symlinked_uploads_is_followed(scratch, awk):
+    out = run_script(scratch, awk, uploads_age_s=1000, uploads_link=True)
+    assert "newest change in ~/Uploads: 1000 s ago" in out and verdict_of(out) == "verdict: idle", out
+
+
+def test_a_tmux_client_without_a_key_press_time_is_in_use(scratch, awk):
+    out = run_script(scratch, awk, clients=" /dev/pts/1 default-0\n")
+    assert verdict_of(out) == "verdict: in use", out
+
+
+def test_a_sudo_command_of_another_login_is_in_use(scratch, awk):
+    """It runs as root. The fake ps refuses anything but `ps -A`: `ps -u` would not list it (seen on real Pis)."""
+    out = run_script(scratch, awk, ps_u="70 1 50 sshd: pi@notty\n71 70 9 sudo openFPGALoader x.bit\n")
+    assert verdict_of(out) == "verdict: in use" and "sudo openFPGALoader x.bit" in out, out
+
+
+def test_no_tmux_socket_is_no_clients(scratch, awk):
+    none = "error connecting to /tmp/tmux-1000/default (No such file or directory)\n"
+    out = run_script(scratch, awk, errors={"clients": none, "panes": none})
+    assert verdict_of(out) == "verdict: idle", out
+
+
+def test_an_idle_terminal_that_who_lists_is_idle(scratch, awk):
+    out = run_script(scratch, awk, who="pi pts/0 2026-12-12 09:00 01:00 77 (1.2.3.4)\n",
+                     ps_a="9 sshd-session: pi@pts/0\n9 sshd-session: pi@notty\n")  # fmt: skip
+    assert verdict_of(out) == "verdict: idle", out
 
 
 # --- tmux clients: 5 minutes ----------------------------------------------------------------------
