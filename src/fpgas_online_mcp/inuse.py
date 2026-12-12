@@ -57,8 +57,7 @@ _VERDICT = re.compile(r"^verdict: (idle|in use|unknown.*)$")
 #   tmux unexpected     -> "tmux: unexpected: <text>"
 #   who line unparsed   -> "  pts/N <host> idle >= ? s"
 #   own login not found -> "  could not find your own login in the process list"
-#   a command failed, or who does not list a terminal login that sshd has
-#                       -> "could not check: <what>"
+#   a command failed    -> "could not check: <what>"
 # Truncated output is handled separately (never idle).
 _UNKNOWN_MARKERS = (
     re.compile(r"^missing tool on host: "),
