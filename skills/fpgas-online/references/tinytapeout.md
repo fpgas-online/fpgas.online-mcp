@@ -185,11 +185,15 @@ the connection to the board's Pi, which bridges it to the board's MicroPython se
 - Opening it **counts as using the board**: `clients` goes up (after the 5 to 10 s lag) and the
   idle display gives the board up. Open it only on a board in-use.md calls idle. If a visitor
   opens the board page while you are connected, their Commander shares the serial port with
-  you, and it soft-resets the board when the SDK `tt` object is missing (per the daemon's
-  code), which ends whatever you were running. Before the HTTP upgrade the site answers 404 (no live
+  you, and it soft-resets the board when the SDK's version does not come back within 0.1 s.
+  Over the internet that is nearly every visit (seen with Commander 0.6.0 on 2026-12-12,
+  fpgas-online/tt-commander-app issue 19). It ends whatever you were running and puts the
+  selected project and the clock back to the board's defaults, so read the board's state again
+  after `clients` has changed. Before the HTTP upgrade the site answers 404 (no live
   board, not ready) or 503 `board not ready` as JSON. The route returned 404
-  `no such live board` to a plain GET for `fpga-2` while it was not connected, verified; it was not opened on
-  a live board.
+  `no such live board` to a plain GET for `fpga-2` while it was not connected, verified. Opened
+  on an idle TT06 chip board on 2026-12-12, with an `Origin` header of the site, it answered at
+  the friendly prompt.
 - The Commander talks the MicroPython raw REPL: Ctrl-C twice (`\x03\x03`) stops running code,
   Ctrl-A (`\x01`) enters raw REPL, the script follows and Ctrl-D (`\x04`) runs it, Ctrl-B
   (`\x02`) leaves raw REPL. A soft reset from raw REPL (`machine.soft_reset()`) leaves the SDK
