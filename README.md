@@ -69,7 +69,7 @@ verified), so expect only the HTTPS parts to work there.
 | `run` | Run one non-interactive command on the host (output at most 8 KB, wrapped as untrusted) |
 | `power_cycle` | Cycle the port and wait for a real reboot (about 8 minutes at worst) |
 | `fleet_details` | welland's page of one Pi (a Tiny Tapeout board: its Pi): machine, boards, network and switch port by default; boot checks, labels, registrations, events and console on request; paged, at most 8 KB, everything the Pi reports about itself wrapped as untrusted. Read-only; not for ps1 |
-| `switch_ports` | welland's switch ports (link, PoE state and watts, VLAN, LLDP names wrapped as untrusted, errors); filter by switch, port, board, problems or unregistered (a device the site does not know). An answer of one port adds `detail`: MACs seen, the machines' last DHCP lease, whether the link and the PoE can be switched, VLANs and the gateway's interface. Read-only: it never switches a port; not for ps1 |
+| `switch_ports` | welland's switch ports (link, PoE state and watts, VLAN, LLDP names wrapped as untrusted, errors); filter by switch, port, board, problems or unregistered (a port that draws power or has a link, but where no registered machine got an address: a stuck or a new device). When the filters leave exactly one port, `detail` adds the MACs seen, the machines' last DHCP lease, whether the link is enabled at the switch, whether the site can switch the PoE, the VLANs and the gateway's interface. Read-only: it never switches a port; not for ps1 |
 
 `connect`, `run` and `power_cycle` need your claim. Unknown in-use state counts
 as in use.

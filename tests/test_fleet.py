@@ -257,6 +257,24 @@ def test_one_port_has_the_detail_and_a_list_has_not():
     assert "detail" not in fleet.switch_ports(switches(), HOSTNAMES, switch=1, limit=1)  # one of many
 
 
+def test_the_detail_of_a_crowded_port_keeps_the_answer_whole():
+    data = switches()
+    row = data[0]["ports"][1]
+    row["macs"] = [f"02:00:00:00:{i // 256:02X}:{i % 256:02X}" for i in range(2000)]
+    row["vlan_title"] = "untagged " + ", ".join(str(i) for i in range(2000))
+    r = fleet.switch_ports(data, HOSTNAMES, switch=1, port=2)
+    assert size(r) <= fleet.LIMIT and "note" not in r and r["switches"][0]["known_issues"][0]["text"]
+    assert len(r["detail"]["macs"]) == fleet.MAX_MACS and r["detail"]["macs_total"] == 2000
+    assert r["detail"]["vlan"].endswith("(cut)")
+
+
+def test_a_label_in_the_detail_is_untrusted():
+    data = switches()
+    data[0]["ports"][1]["machines"][0]["label"] = HOSTILE
+    label = fleet.switch_ports(data, HOSTNAMES, switch=1, port=2)["detail"]["machines"][0]["label"]
+    assert wrapped_once(label)
+
+
 def test_unregistered_devices_are_marked_and_can_be_listed():
     data = switches()
     title = "not registered: PoE power drawn, and the gateway has leased no registered machine an address on this port"
@@ -264,7 +282,7 @@ def test_unregistered_devices_are_marked_and_can_be_listed():
     r = fleet.switch_ports(data, HOSTNAMES, unregistered=True)
     (p,) = rows(r)
     assert (p["switch"], p["port"], p["unregistered"]) == (1, 1, True)
-    assert r["detail"]["unregistered"] == title and r["detail"]["machines"] == []
+    assert r["detail"]["unregistered_note"] == title and r["detail"]["machines"] == []
     assert [s["index"] for s in r["switches"]] == [1]
     none = fleet.switch_ports(switches(), HOSTNAMES, unregistered=True)
     assert none["ports"] == [] and none["total"] == 0

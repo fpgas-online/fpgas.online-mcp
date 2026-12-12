@@ -54,15 +54,15 @@ PORT_COLUMNS = [
 # the rest the site says of a port, for an answer of one port: result key -> the row's key
 PORT_DETAIL = {
     "role": "role",
-    "unregistered": "unregistered_title",
+    "unregistered_note": "unregistered_title",
     "poe": "poe_title",
-    "link": "link_title",
     "link_enabled": "admin_enabled",
-    "macs": "macs",
     "vlan": "vlan_title",
     "gateway_interface": "gw_title",
     "site_can_switch_power": "can_power",
 }
+MAX_MACS = 20  # in the detail: an uplink has every MAC of the fleet
+MAX_DETAIL_TEXT = 400  # characters of one text in the detail: an uplink lists every VLAN
 SWITCH_KEYS = ("index", "name", "model", "status", "read_at", "known_issues", "empty_ports")
 PAGE_URL = "https://welland.fpgas.online/fleet/{serial}/"
 NOT_REGISTERED = "no host with this serial has registered"  # machine.json's 404 for a serial it does not know
@@ -120,11 +120,20 @@ def port_view(row: dict, names: dict[str, str], switch: int | None = None) -> di
 
 def port_detail(row: dict, names: dict[str, str]) -> dict:
     """What the site says of one port beyond its columns, with each machine's condition and last DHCP lease."""
-    detail = {key: row.get(source) for key, source in PORT_DETAIL.items()}
+    detail: dict = {}
+    for key, source in PORT_DETAIL.items():
+        value = row.get(source)
+        if isinstance(value, str) and len(value) > MAX_DETAIL_TEXT:
+            value = value[:MAX_DETAIL_TEXT] + " ... (cut)"
+        detail[key] = value
+    macs = row.get("macs") or []
+    detail["macs"] = macs[:MAX_MACS]
+    if len(macs) > MAX_MACS:
+        detail["macs_total"] = len(macs)
     detail["machines"] = [
         {
             "host": names.get(m.get("serial"), m.get("serial")),
-            "label": m.get("label"),
+            "label": wrap_untrusted(str(m["label"])) if m.get("label") else None,  # has the model the Pi reports
             "condition": m.get("condition"),
             "lease_at": m.get("lease_at") or None,
             "lease_ago": m.get("lease_ago") or None,
