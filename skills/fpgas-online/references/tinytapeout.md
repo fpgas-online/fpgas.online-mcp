@@ -26,7 +26,7 @@ permission system and not retried.
 | Kind | Slugs | Designs and upload API | Serial bridge |
 |------|-------|------------------------|---------------|
 | FPGA (`kind: fpga`) | `fpga-N` | yes: `/api/board/<slug>/designs`, enable, bitstream | yes |
-| Chip (`board.chip: asic`; `kind` shows `other`) | `ttNN`, `ttgf`, `tt-<usb serial>` | no: the API answers 404 `not an fpga board` | in the code yes, see below |
+| Chip (`board.chip: asic`; `kind` shows `other`) | `tt-<usb serial>` | no: the API answers 404 `not an fpga board` | in the code yes, see below |
 | KianV | `kianv-*` | no | no: the page offers no controls (code: 503 `board not ready`) |
 
 A chip board runs one fixed chip, chosen on the board page with the Commander, not by this API. An
@@ -70,14 +70,14 @@ and claim the board again, which checks the new Pi.
 ## Status and designs (read-only, run live)
 
 ```sh
-S=fpga-2   # slug from boards.md; use a board in-use.md calls idle
+S=fpga-4   # slug from boards.md; use a board in-use.md calls idle
 curl -sS -A fpgas-online-skill "https://tinytapeout.fpgas.online/board/$S/status.json" |
   jq -c '{reachable, kind, clients, idle: .idle_display.state}'
 ```
 
-Prints `{"reachable":false,"kind":null,"clients":null,"idle":null}` for `fpga-2`, which had no
-board connected (the answer itself is `{"reachable": false, "error": "not connected"}`); with
-`S=fpga-4` it printed `{"reachable":true,"kind":"fpga","clients":0,"idle":"loaded"}`. On a Pi that does
+Printed `{"reachable":true,"kind":"fpga","clients":0,"idle":"loaded"}`. For a slug with no
+board, such as `tt05`, it prints `{"reachable":false,"kind":null,"clients":null,"idle":null}`
+(the answer itself is `{"reachable": false, "error": "not connected"}`). On a Pi that does
 not answer, `error` is a connection message; ignore its text. The fields and their meaning
 (`clients` lags a new connection by 5 to 10 s and a page viewer counts; `idle_display.state`)
 are in in-use.md.
@@ -188,7 +188,7 @@ the connection to the board's Pi, which bridges it to the board's MicroPython se
   you, and it soft-resets the board when the SDK `tt` object is missing (per the daemon's
   code), which ends whatever you were running. Before the HTTP upgrade the site answers 404 (no live
   board, not ready) or 503 `board not ready` as JSON. The route returned 404
-  `no such live board` to a plain GET for `fpga-2` (not connected), verified; it was not opened on
+  `no such live board` to a plain GET for `fpga-2` while it was not connected, verified; it was not opened on
   a live board.
 - The Commander talks the MicroPython raw REPL: Ctrl-C twice (`\x03\x03`) stops running code,
   Ctrl-A (`\x01`) enters raw REPL, the script follows and Ctrl-D (`\x04`) runs it, Ctrl-B
