@@ -66,7 +66,7 @@ t=$(tmux list-clients -F '#{client_activity} #{client_tty} #{session_name}' 2>&1
   t=; }
 echo "tmux clients:"
 printf '%s\n' "$t" | awk -v now="$now" 'NF { print "  " $2, $3, "idle", now-$1, "s" }' || cannot "tmux clients (awk failed)"
-tmin=$(printf '%s\n' "$t" | awk -v now="$now" 'NF { i=now-$1; if (m=="" || i<m) m=i } END { print m }') ||
+tmin=$(printf '%s\n' "$t" | awk -v now="$now" 'NF { i=($1 ~ /^[0-9]+$/ && $1 > 0) ? now-$1 : 0; if (m=="" || i<m) m=i } END { print m }') ||
   cannot "tmux clients (awk failed)"
 # a job left running in a tmux window (a build started in the web terminal) has no sshd parent:
 # a window is busy when its process has a child (a command, a script, a `job &`) or is itself not
@@ -140,7 +140,8 @@ printf 'newest change in ~/Uploads: %s s ago\n' "${umin:-none}"
 # sftp-server older than 5 min (an idle file-transfer session, not a running command). All users'
 # processes: `ssh host 'sudo flash...'` runs as root
 echo "commands running for other logins:"
-procs=$(ps -A -o pid=,ppid=,etimes=,args= | awk -v me="$$" -v win="$win" '
+logins=$(ps -A -o pid=,ppid=,etimes=,args=) || cannot "commands of other logins (ps failed)"
+procs=$(printf '%s\n' "$logins" | awk -v me="$$" -v win="$win" '
   { pid=$1; ppid[pid]=$2; et[pid]=$3; a=$0; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +/,"",a); args[pid]=a }
   END { r=me; n=0
         while (r != "" && r != 0 && args[r] !~ /^sshd(-session)?: [^ @]+@/ && n++ < 50) r=ppid[r]
@@ -194,7 +195,8 @@ It reuses your master connection from ssh.md (the first call opens it). It print
 - `ssh terminals` lists logins that have a terminal, with idle time from `who -u` (accurate
   to the minute; `old` counts as a day; the script finds the idle field by its shape, so a
   different column layout is tolerated). A terminal that sshd has and `who` does not list
-  shows `(not-in-who)`, with the idle time of the terminal itself. This covers a terminal that is not in tmux.
+  shows `(not-in-who)`, with the idle time of the terminal itself. This covers a terminal
+  that is not in tmux.
 - `newest change in ~/Uploads` is the age of the newest file, directory or deletion there
   (someone copying files or building).
 - `commands running for other logins` lists processes started by another ssh login than
