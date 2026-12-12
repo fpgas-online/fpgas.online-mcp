@@ -167,11 +167,12 @@ class Frontend:
 
     async def _prune(self) -> None:
         """Forget remembered claim ids that are no longer live (expired, or released elsewhere)."""
+        before = set(self.claim_ids)  # a claim made while the broker answers is not in its list
         try:
             live = {c["claim_id"] for c in (await self.call("claims"))["claims"]}
         except BrokerError:
             return
-        self.claim_ids = [i for i in self.claim_ids if i in live]
+        self.claim_ids = [i for i in self.claim_ids if i in live or i not in before]
 
     async def close(self) -> None:
         while self._idle:

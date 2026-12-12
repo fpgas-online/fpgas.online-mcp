@@ -228,6 +228,66 @@ async def test_run_timeout_kills(env):
         pytest.fail("remote sleep survived the timeout")
 
 
+def open_pipes():
+    """The pipes this process has open."""
+    links = []
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(FileNotFoundError):  # the fd of the listing itself
+            links.append(os.readlink(f"/proc/self/fd/{fd}"))
+    return sorted(link for link in links if link.startswith("pipe:"))
+
+
+async def test_output_is_kept_when_a_left_over_process_holds_the_pipe(env, monkeypatch):
+    mgr, sites, cfg, log = env
+    monkeypatch.setattr(ssh_mod, "GRACE_S", 0.5)
+    pidfile = cfg.parent / "left.pid"
+    before = open_pipes()
+    r = await mgr.run(BOARD, f"echo kept; setsid sleep 20 & echo $! > {pidfile}; exit 3", 10)
+    await asyncio.sleep(0.05)  # a transport closes its file in the loop's next turn
+    assert open_pipes() == before  # nothing stays open for as long as the left-over process lives
+    os.kill(int(pidfile.read_text()), signal.SIGKILL)
+    assert (r.output, r.exit_status, r.timed_out) == ("kept\n", 3, False)
+
+
+@pytest.mark.parametrize(
+    "command, code",
+    [
+        ("exec sleep 3", -signal.SIGKILL),  # cancelled while it runs
+        ("setsid sleep 3 &", 0),  # it ended, and the output is still held open
+    ],
+)
+async def test_a_cancelled_run_leaves_no_process_and_no_pipe(env, monkeypatch, command, code):
+    """The local ssh is stopped (the command on the host has its own time limit)."""
+    procs = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def spy(*a, **kw):
+        procs.append(await spawn(*a, **kw))
+        return procs[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
+    mgr, sites, cfg, log = env
+    before = open_pipes()
+    pidfile = cfg.parent / "run.pid"
+    t = asyncio.create_task(mgr.run(BOARD, f"echo $$ > {pidfile}; {command}", 30))
+    async with asyncio.timeout(5):
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            await asyncio.sleep(0.02)
+    if code == 0:
+        async with asyncio.timeout(5):
+            await procs[-1].wait()
+        await asyncio.sleep(0.05)
+    assert not t.done()
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    async with asyncio.timeout(5):
+        await procs[-1].wait()
+    assert procs[-1].returncode == code
+    await asyncio.sleep(0.05)
+    assert open_pipes() == before
+
+
 async def test_run_wraps_command_in_remote_timeout(env):
     mgr, sites, cfg, log = env
     r = await mgr.run(BOARD, "echo 'it''s'; exit 124", 7)  # a command's own 124 is not a timeout

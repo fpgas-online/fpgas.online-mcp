@@ -96,6 +96,17 @@ def _size(obj) -> int:
     return len(compact(obj).encode())
 
 
+MAX_SIGNALS_BYTES = 2000  # a refusal holds them and must keep the advice that follows them (4 KB in all)
+
+
+def _wrapped_signals(signals: list[str]) -> str:
+    """The in-use signals joined, at most MAX_SIGNALS_BYTES, and wrapped once as untrusted board text."""
+    text = "; ".join(signals)
+    if len(text.encode()) > MAX_SIGNALS_BYTES:
+        text = text.encode()[:MAX_SIGNALS_BYTES].decode(errors="ignore") + " … (cut)"
+    return wrap_untrusted(text)
+
+
 @dataclass
 class State:
     sites: SiteClient
@@ -111,7 +122,7 @@ class State:
     async def check(self, board: Board, ssh, sites, claim: Claim | None, **kw):
         """The in-use check with its signals joined and wrapped once as untrusted board text."""
         v = await self.inuse_check(board, ssh, sites, claim, **kw)
-        return replace(v, signals=[wrap_untrusted("; ".join(v.signals))] if v.signals else [])
+        return replace(v, signals=[_wrapped_signals(v.signals)] if v.signals else [])
 
     # --- connected holders ------------------------------------------------------------------------
 
@@ -421,7 +432,7 @@ async def op_board_status(state: State, args: dict, conn: Conn) -> dict:
     if args.get("check_use", True) is not False:
         if needs_option(board, allow):  # no ssh at all (see boards.needs_option)
             v = not_offered_verdict(board)
-            verdict = replace(v, signals=[wrap_untrusted("; ".join(v.signals))])
+            verdict = replace(v, signals=[_wrapped_signals(v.signals)])
         else:
             verdict = await state.check(board, state.ssh, state.sites, None, allow_unoffered=allow)
         result["in_use"] = _verdict_view(verdict)

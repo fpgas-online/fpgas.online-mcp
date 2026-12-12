@@ -119,6 +119,24 @@ def _write_private(path: Path, content: str, mode: int) -> None:
         raise
 
 
+class _Bounded:
+    """The first HEAD and the last TAIL bytes of a stream, there also when the reading is stopped early."""
+
+    def __init__(self) -> None:
+        self.head, self.tail, self.total = bytearray(), bytearray(), 0
+
+    async def read(self, stream) -> None:
+        while chunk := await stream.read(65536):
+            self.total += len(chunk)
+            room = HEAD - len(self.head)
+            if room > 0:
+                self.head += chunk[:room]
+                chunk = chunk[room:]
+            self.tail += chunk
+            if len(self.tail) > 2 * TAIL:
+                del self.tail[:-TAIL]
+
+
 class SshManager:
     def __init__(
         self,
@@ -205,42 +223,64 @@ class SshManager:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
 
-    async def _supervise(self, args, timeout, *, env=None, stdout, reader=None):
-        """Spawn in its own session, wait at most `timeout`, kill the group on timeout.
+    async def _supervise(self, args, timeout, *, env=None, stdout=None, reader=None):
+        """Spawn in its own session, wait at most `timeout`, kill the group on timeout or any failure here.
 
-        Returns (returncode or None, timed_out, reader result). Every wait after the kill is bounded.
+        The output goes to `stdout` (a file), or to `reader`, a coroutine function given a stream of it. The
+        stream is a pipe made here, not asyncio's: asyncio's proc.wait() also waits for its own pipes to close,
+        and a process that outlives the command can hold them open. The reader then gets GRACE_S after the
+        command's end and is stopped; it keeps what it read itself. Returns (returncode or None, timed_out).
         """
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdin=subprocess.DEVNULL,
-            stdout=stdout,
-            stderr=subprocess.STDOUT,
-            env=env,
-            start_new_session=True,
-        )
-        task = asyncio.ensure_future(reader(proc.stdout)) if reader else None
+        transport = task = proc = None
         timed_out = False
+        write_fd = -1
         try:
-            await asyncio.wait_for(proc.wait(), timeout)
-        except TimeoutError:
-            timed_out = True
-            self._kill(proc)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(proc.wait(), GRACE_S)
-        result = None
-        if task:
+            if reader:
+                read_fd, write_fd = os.pipe()
+                stream = asyncio.StreamReader()
+                transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                    lambda: asyncio.StreamReaderProtocol(stream), os.fdopen(read_fd, "rb", 0)
+                )
+                stdout = write_fd
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout,
+                stderr=subprocess.STDOUT,
+                env=env,
+                start_new_session=True,
+            )
+            if reader:
+                os.close(write_fd)  # only the command holds it now: the stream ends when the command's output does
+                write_fd = -1
+                task = asyncio.ensure_future(reader(stream))
             try:
-                result = await asyncio.wait_for(task, GRACE_S)
+                await asyncio.wait_for(proc.wait(), timeout)
             except TimeoutError:
-                pass
-        return (None if timed_out else proc.returncode), timed_out, result
+                timed_out = True
+                self._kill(proc)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), GRACE_S)
+            if task:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(task, GRACE_S)
+        finally:
+            if proc and proc.returncode is None:
+                self._kill(proc)
+            if task:
+                task.cancel()
+            if transport:
+                transport.close()
+            if write_fd >= 0:
+                os.close(write_fd)
+        return (None if timed_out else proc.returncode), timed_out
 
     async def _exec(self, args: list[str], timeout: float, env: dict[str, str] | None = None) -> tuple[int | None, str]:
         """Run a short ssh command, output to a private temp file (a daemonised master could hold a pipe open)."""
         fd, name = tempfile.mkstemp(dir=self._runtime_dir, prefix=".out-")
         try:
             try:
-                code, timed_out, _ = await self._supervise(args, timeout, env=env, stdout=fd)
+                code, timed_out = await self._supervise(args, timeout, env=env, stdout=fd)
             finally:
                 os.close(fd)
             out = Path(name).read_text(errors="replace")
@@ -250,22 +290,6 @@ class SshManager:
         if timed_out:
             out += f"\n(timed out after {timeout:g} s)"
         return (-1 if timed_out else code), out
-
-    @staticmethod
-    async def _read_bounded(stream) -> tuple[bytes, bytes, int]:
-        """Read to EOF keeping only the first HEAD and last TAIL bytes; returns (head, tail, total)."""
-        head, tail, total = bytearray(), bytearray(), 0
-        while chunk := await stream.read(65536):
-            total += len(chunk)
-            room = HEAD - len(head)
-            if room > 0:
-                head += chunk[:room]
-                chunk = chunk[room:]
-            tail += chunk
-            if len(tail) > 2 * TAIL:
-                del tail[:-TAIL]
-        del tail[:-TAIL]
-        return bytes(head), bytes(tail), total
 
     def _base(self) -> list[str]:
         return [self._ssh, "-F", str(self.config_path)]
@@ -372,11 +396,9 @@ class SshManager:
         ]
         loop = asyncio.get_running_loop()
         started = loop.time()
-        code, timed_out, data = await self._supervise(
-            args, timeout_s + RUN_SLACK_S, stdout=subprocess.PIPE, reader=self._read_bounded
-        )
+        kept = _Bounded()
+        code, timed_out = await self._supervise(args, timeout_s + RUN_SLACK_S, reader=kept.read)
         # 124/137 count as the remote timeout only once the time is up (a command may exit 124 itself).
         remote_stopped = code in REMOTE_TIMEOUT_EXITS and loop.time() - started >= timeout_s - 0.1
-        head, tail, total = data or (b"", b"", 0)
-        output, truncated = clean_output(head, tail, total)
+        output, truncated = clean_output(bytes(kept.head), bytes(kept.tail[-TAIL:]), kept.total)
         return RunResult(code, output, truncated, timed_out or remote_stopped, remote_stopped)
