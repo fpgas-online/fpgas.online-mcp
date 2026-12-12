@@ -283,6 +283,12 @@ def fmt_switches(r: dict) -> str:
     return clean_text("\n".join(lines))  # a Pi's strings may carry terminal escapes
 
 
+def fmt_cycle_port(r: dict) -> str:
+    lines = [f"switch {r['switch']} port {r['port']}: {'ok' if r['ok'] else 'FAILED'}: {r['message']}"]
+    lines += [f"  {s}" for s in [*r.get("steps", []), *r.get("timeline", [])]]
+    return clean_text("\n".join(lines))
+
+
 # --- commands -------------------------------------------------------------------------------------
 
 
@@ -339,6 +345,12 @@ async def _broker_op(args: argparse.Namespace) -> tuple[Any, Any]:
                 if args.limit is not None:
                     kw["limit"] = args.limit
                 return await _call(c, "fleet_details", **kw), fmt_fleet
+            case "cycle-port":
+                kw = {"switch": args.switch, "port": args.port, "purpose": args.purpose}
+                for key in ("override_reason", "watch_s"):
+                    if getattr(args, key) is not None:
+                        kw[key] = getattr(args, key)
+                return await _call(c, "cycle_port", **kw), fmt_cycle_port
             case "switches":
                 kw = {"problems": args.problems, "offset": args.offset}
                 for key in ("switch", "port", "board", "limit"):
@@ -438,6 +450,12 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--problems", action="store_true", help="only ports not as they should be, or with errors")
     sp.add_argument("--limit", type=int, help="at most this many ports")
     sp.add_argument("--offset", type=int, default=0, help="skip this many ports")
+    sp = add("cycle-port", "power-cycle a welland switch port that no live board holds, and watch it")
+    sp.add_argument("switch", type=int, help="the switch's number")
+    sp.add_argument("port", type=int)
+    sp.add_argument("--purpose", required=True, help="why; logged")
+    sp.add_argument("--override-reason", help="cycle although an unknown device may be working on it (ask the user)")
+    sp.add_argument("--watch-s", type=int, help="watch the port at most this long afterwards (10-600, default 180)")
     b = add("broker", "inspect or stop the broker")
     b.add_argument("action", choices=["status", "stop"])
     return p
@@ -450,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
             result, text, code = asyncio.run(_broker_cmd(args))
         else:
             result, fmt = asyncio.run(_broker_op(args))
-            text, code = fmt(result), 0
+            text, code = fmt(result), 1 if result.get("ok") is False else 0
     except (BrokerError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

@@ -7,7 +7,8 @@ with persistent ssh connections, claims, an "in use" check, power-cycling and a
 cache.
 
 This is for people and agents who *use* the boards. It is not for developing
-or administering the fpgas.online infrastructure.
+or administering the fpgas.online infrastructure (it does power-cycle a board, or a
+welland switch port, as the sites let every visitor do).
 
 ## Status
 
@@ -36,6 +37,16 @@ session runs the newest version on PyPI. The first launch downloads it and its
 dependencies, which can take a while; if Claude Code reports that the server
 timed out while starting, raise `MCP_TIMEOUT` (milliseconds, for example
 `MCP_TIMEOUT=60000 claude`) or simply restart once the download is done.
+
+The MCP server alone, without the skill, for every project of your Claude Code
+configuration (leave out `--scope user` for the current project only):
+
+```sh
+claude mcp add --scope user fpgas-online -- uvx fpgas-online-mcp@latest
+```
+
+The server needs no password, token or key: it reads the boards' public ssh login
+from the sites when it runs.
 
 Claude Code cloud sessions and other repositories: add the MCP server to the
 repository's `.mcp.json` (also needs `uv`):
@@ -68,6 +79,7 @@ verified), so expect only the HTTPS parts to work there.
 | `connect` | Open the shared ssh connection (a Tiny Tapeout board's: to the welland Pi it is plugged into); returns the ssh/scp command lines |
 | `run` | Run one non-interactive command on the host (output at most 8 KB, wrapped as untrusted) |
 | `power_cycle` | Cycle the port and wait for a real reboot (about 8 minutes at worst) |
+| `cycle_port` | Cycle a welland switch port that no live board holds: a device that hung before it got an address, or a missing board. Needs no claim; watches the port afterwards (3 minutes) and says which board checked in, if any |
 | `fleet_details` | welland's page of one Pi (a Tiny Tapeout board: its Pi): machine, boards, network and switch port by default; boot checks, labels, registrations, events and console on request; paged, at most 8 KB, everything the Pi reports about itself wrapped as untrusted. Read-only; not for ps1 |
 | `switch_ports` | welland's switch ports (link, PoE state and watts, VLAN, LLDP names wrapped as untrusted, errors); filter by switch, port, board or problems. Read-only: it never switches a port; not for ps1 |
 
@@ -82,6 +94,16 @@ again. A board that reads `in use` is never cycled, override or not. When the bo
 toggle, it counts as back only when it answers with a boot younger than the
 toggle (Tiny Tapeout: `uptime_s`; welland and ps1: the host's `/proc/uptime`,
 read over ssh with its boot id), never because it merely answers.
+
+`cycle_port` is for a port without a live board. It refuses the port of a live or
+claimed board (claim that board and use `power_cycle`), a trunk or uplink, and a port
+whose PoE somebody switched off. It asks for `override_reason` (only when the user
+agrees) when a device that never registered has a link on the port, when the link is
+disabled at the switch, when a Pi is on the setup port, or when the port powers nothing.
+welland calls a Pi `missing` after 6 hours without a word from it, so a registered Pi
+that hung more recently still counts as live here: claim it (`allow_unoffered` when it is
+not offered, `override_reason` when its use cannot be checked) and use `power_cycle`. `ok` says that the switch cycled the port;
+`checked_in` names the board that came back, or is null.
 
 welland offers a Pi (lists it on `/fpgas/`, with a board page) only when its boot
 check passed. A Pi that is up but not offered (condition `attention`) still takes
@@ -114,6 +136,7 @@ fpgas-online claim BOARD --purpose TEXT [--minutes N] [--override-reason TEXT] [
 fpgas-online release CLAIM_ID
 fpgas-online fleet BOARD [--section SECTION ...] [--limit N] [--offset N]
 fpgas-online switches [--switch N] [--port N] [--board BOARD] [--problems] [--limit N] [--offset N]
+fpgas-online cycle-port SWITCH PORT --purpose TEXT [--override-reason TEXT] [--watch-s N]
 fpgas-online broker status|stop
 ```
 
