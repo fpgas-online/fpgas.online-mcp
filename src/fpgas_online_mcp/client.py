@@ -81,12 +81,14 @@ def ignored_option(op: str, args: dict, result: Any) -> str | None:
     broker that knows it says "allow_unoffered": true in its board_status and claim_board results. A
     broker from before the option ignores unknown arguments, so its result lacks that key.
     """
+    if not isinstance(result, dict):
+        return None
     if op == "switch_ports" and args.get("unregistered") and "unregistered" not in result.get("columns", []):
         return (
             "the running broker is older than the unregistered option and ignored it, so these are all the ports; ask "
             "the user to restart the older fpgas-online sessions"
         )
-    if not args.get("allow_unoffered") or not isinstance(result, dict) or "allow_unoffered" in result:
+    if not args.get("allow_unoffered") or "allow_unoffered" in result:
         return None
     text = "the running broker is older than the allow_unoffered option and ignored allow_unoffered"
     if op == "claim_board":
