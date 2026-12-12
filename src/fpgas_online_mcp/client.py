@@ -16,7 +16,10 @@ from .protocol import MAX_LINE, PROTOCOL, BrokerError, decode, encode
 
 __all__ = ["BrokerClient", "BrokerError", "connect", "ignored_option", "version_tuple"]
 
-START_TIMEOUT_S = 5.0
+# How long a new broker may take to answer. A loaded machine needs much longer than an idle one (over 5 s
+# was seen at a load of 38); a broker that died is noticed at once, so a long limit costs a failure nothing.
+START_TIMEOUT_S = 30.0
+STOP_TIMEOUT_S = 5.0
 POLL_S = 0.05
 
 
@@ -107,29 +110,50 @@ async def _open(holder: str) -> BrokerClient | None:
 
 
 # Run by an intermediate process so the broker is reparented to init: the caller keeps no
-# Popen handle (no ResourceWarning) and never gets a zombie when the broker exits.
+# Popen handle (no ResourceWarning) and never gets a zombie when the broker exits. It prints the
+# broker's pid; the broker's own output goes to the log (stderr), so it does not hold the pipe open.
 _DETACH = (
     "import os, subprocess, sys\n"
-    "subprocess.Popen([sys.executable, '-m', 'fpgas_online_mcp.broker'],"
-    " stdin=subprocess.DEVNULL, start_new_session=True, cwd='/')\n"
+    "p = subprocess.Popen([sys.executable, '-m', 'fpgas_online_mcp.broker'],"
+    " stdin=subprocess.DEVNULL, stdout=sys.stderr, start_new_session=True, cwd='/')\n"
+    "print(p.pid, flush=True)\n"
     "os._exit(0)\n"
 )
 
 
-def _spawn() -> None:
+def _spawn() -> int:
+    """Start a detached broker; returns its pid."""
     log_path = state_dir() / "broker.log"
     try:
         with open(log_path, "ab") as log:
-            subprocess.run(
+            started = subprocess.run(
                 [sys.executable, "-c", _DETACH],
                 stdin=subprocess.DEVNULL,
-                stdout=log,
+                stdout=subprocess.PIPE,
                 stderr=log,
                 cwd="/",
                 check=True,
+                text=True,
             )
     except subprocess.CalledProcessError as e:
         raise BrokerError("start_failed", f"could not start the broker (exit {e.returncode}); see {log_path}") from e
+    try:
+        return int(started.stdout.split()[-1])  # the last word: the interpreter's start-up may print too
+    except (IndexError, ValueError) as e:
+        raise BrokerError("start_failed", f"the broker's start gave no process id; see {log_path}") from e
+
+
+def _running(pid: int) -> bool:
+    """Whether the process runs. A zombie does not: in a container nobody may collect a dead broker."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:  # gone since, or a system without /proc, where the signal is all there is
+        return not Path("/proc/self/stat").exists()
+    return stat.rpartition(")")[2].split()[0] != "Z"
 
 
 async def _start(holder: str) -> BrokerClient:
@@ -146,15 +170,18 @@ async def _start(holder: str) -> BrokerClient:
         if client is not None:
             return client
         _sock_path().unlink(missing_ok=True)
-        _spawn()
+        pid = _spawn()
         deadline = asyncio.get_running_loop().time() + START_TIMEOUT_S
         while asyncio.get_running_loop().time() < deadline:
+            alive = _running(pid)  # before the connect: a broker that answers and then exits is not "died"
             client = await _open(holder)
             if client is not None:
                 with contextlib.suppress(BrokerError):
                     await client.call("ping")
                     return client
                 await client.close()
+            elif not alive:
+                raise BrokerError("start_failed", f"the broker exited while starting; see {state_dir() / 'broker.log'}")
             await asyncio.sleep(POLL_S)
         raise BrokerError(
             "start_failed",
@@ -165,7 +192,7 @@ async def _start(holder: str) -> BrokerClient:
 
 
 async def _wait_gone() -> None:
-    deadline = asyncio.get_running_loop().time() + START_TIMEOUT_S
+    deadline = asyncio.get_running_loop().time() + STOP_TIMEOUT_S
     while _sock_path().exists() and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(POLL_S)
 
