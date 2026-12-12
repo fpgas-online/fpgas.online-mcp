@@ -109,6 +109,92 @@ async def test_nothing_checking_in_is_said_and_is_not_a_failure():
     assert len(sites.toggles) == 1
 
 
+def at(minute):
+    return f"2026-12-12T10:{minute:02}:00+00:00"
+
+
+def boot(netboot=None, file=None, kernel=False, **leased):
+    """The site's `boot` of a port; `leased_at` is in it for an unregistered device only."""
+    return {"netboot_at": netboot, "netboot_file": file, "kernel_sent": kernel, "words": "-"} | leased
+
+
+OLD = boot(at(1), "kernel8.img", True, leased_at=at(0))  # of the boot before the cycle
+
+
+async def watched(*boots, watch_s=60):
+    """cycle_port with these `boot`s in turn after the two readings that are the baseline (OLD)."""
+    return await cycle(Sites(*((row(boot=b), []) for b in (OLD, OLD, *boots))), watch_s=watch_s)
+
+
+async def test_how_far_the_boot_got_is_reported():
+    leased = boot(at(1), "kernel8.img", True, leased_at=at(10))
+    first = boot(at(11), "bootcode.bin", leased_at=at(10))
+    kernel = boot(at(12), "kernel8.img", True, leased_at=at(10))
+    r = await watched(OLD, leased, first, first, kernel)
+    assert r["timeline"] == [
+        "+20 s: an address was leased, and no netboot file is on record since the cycle",
+        "+30 s: the last netboot file sent since the cycle was bootcode.bin (no kernel)",
+        "+50 s: the last netboot file sent since the cycle was kernel8.img (a kernel was sent)",
+    ]
+    assert r["boot"] == {k: v for k, v in kernel.items() if k != "words"}
+    assert "no link; the last netboot file sent since the cycle was kernel8.img (a kernel was sent)." in r["message"]
+
+
+async def test_a_lease_after_the_kernel_is_said():
+    kernel = boot(at(12), "kernel8.img", True, leased_at=at(10))
+    r = await watched(kernel, kernel | {"leased_at": at(13)})
+    assert r["timeline"][-1].endswith("kernel8.img (a kernel was sent), and an address was leased after that")
+
+
+async def test_readings_that_fail_lose_no_record():
+    kernel = boot(at(12), "kernel8.img", True, leased_at=at(10))
+    reads = [(row(boot=b), []) for b in (OLD, OLD, kernel)]
+    r = await cycle(Sites(*reads[:2], SiteError("down"), reads[2]), watch_s=40)
+    assert r["boot"]["netboot_at"] == at(12) and len(r["timeline"]) == 1
+
+
+@pytest.mark.parametrize("fields, says", [
+    ({}, "the site does not say how far the boot got"),
+    ({"boot": None}, "no link; no netboot file is on record since the cycle"),
+    ({"boot": boot(at(1), "kernel8.img", True)}, "no link; no netboot file is on record since the cycle"),
+    ({"boot": OLD}, "no DHCP lease and no netboot file is on record since the cycle"),
+    ({"boot": boot(leased_at=None)}, "no DHCP lease and no netboot file is on record since the cycle"),
+])  # fmt: skip
+async def test_nothing_new_is_said_as_far_as_it_is_known(fields, says):
+    r = await cycle(Sites((row(**fields), [])), watch_s=30)
+    assert r["boot"] == {} and r["timeline"] == [] and says in r["message"]
+
+
+@pytest.mark.parametrize("odd", [
+    "text", [], boot(at(12)), boot("soon", "kernel8.img"), boot(5, "kernel8.img"), boot("2026-12-12T10:12:00", "x"),
+    boot(leased_at="soon"),
+])  # fmt: skip
+async def test_records_that_are_not_as_expected_are_left_out(odd):
+    assert (await watched(odd))["boot"] == {}
+
+
+async def test_an_old_lease_hidden_while_the_port_had_no_power_is_not_new():
+    """The site says `leased_at` only while an unregistered port has a link or draws power: not right after the cut."""
+    cut = boot(at(1), "kernel8.img", True)
+    r = await cycle(Sites(*((row(boot=b), []) for b in (OLD, cut, OLD))), watch_s=30)
+    assert r["boot"] == {} and "no DHCP lease and no netboot file is on record since the cycle" in r["message"]
+    r = await cycle(Sites(*((row(boot=b), []) for b in (OLD, cut, OLD | {"leased_at": at(10)}))), watch_s=30)
+    assert r["boot"] == {"leased_at": at(10)}
+
+
+async def test_a_lease_of_unknown_age_is_not_called_new():
+    r = await cycle(
+        Sites((row(boot=None), []), (row(boot=None), []), (row(boot=boot(leased_at=at(0))), [])), watch_s=30
+    )
+    assert r["boot"] == {} and r["timeline"] == []
+    assert f"whether the last DHCP lease ({at(0)}) is from before it is not known" in r["message"]
+
+
+def test_only_true_is_a_kernel_sent():
+    records = port_cycle.boot_records({"boot": boot(at(1), "config.txt", "false")})
+    assert records["kernel_sent"] is False
+
+
 async def test_a_missing_board_counts_as_back_only_when_its_last_seen_moves_on():
     old, new = pi("missing"), pi("attention", "2026-12-12T02:00:00+00:00")
     r = await cycle(Sites((row(), [old]), (row(), [old]), (row(), [old]), (row(), [new])))
