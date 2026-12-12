@@ -265,6 +265,7 @@ async def test_board_status_shows_the_boot_check_boards_fleet_page_and_switch_po
     assert board["boards"] == [
         {
             "type": "NeTV2",
+            "id": "0x0038a44663258854",
             "result": "fail",
             "tests": {"jtag": "pass", "uart": "pass", "ddr": "pass", "flash": "pass", "wiring": "pass"},
         }
