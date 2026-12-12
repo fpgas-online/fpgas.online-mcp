@@ -275,6 +275,13 @@ def test_a_label_in_the_detail_is_untrusted():
     assert wrapped_once(label)
 
 
+def test_the_detail_says_how_far_the_boot_got():
+    data = switches()
+    boot = {"netboot_at": "2026-12-12T10:12:00+00:00", "netboot_file": "kernel8.img", "kernel_sent": True, "words": "-"}
+    data[0]["ports"][0]["boot"] = boot
+    assert fleet.switch_ports(data, HOSTNAMES, switch=1, port=1)["detail"]["boot"] == boot
+
+
 def test_unregistered_devices_are_marked_and_can_be_listed():
     data = switches()
     title = "not registered: PoE power drawn, and the gateway has leased no registered machine an address on this port"
@@ -283,6 +290,7 @@ def test_unregistered_devices_are_marked_and_can_be_listed():
     (p,) = rows(r)
     assert (p["switch"], p["port"], p["unregistered"]) == (1, 1, True)
     assert r["detail"]["unregistered_note"] == title and r["detail"]["machines"] == []
+    assert r["detail"]["boot"] is None  # the site has no such record
     assert [s["index"] for s in r["switches"]] == [1]
     none = fleet.switch_ports(switches(), HOSTNAMES, unregistered=True)
     assert none["ports"] == [] and none["total"] == 0
