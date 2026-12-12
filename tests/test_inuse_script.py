@@ -26,7 +26,7 @@ pytestmark = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="ne
 # `sshd-session: pi@...` line, so the fake prints the real chain of the script's processes up to the
 # test process, which it calls the sshd of this login, then the extra lines of the case.
 FAKE_PS = r"""#!/bin/sh
-if [ "$1" = -A ]; then cat "$FAKE/ps_a"; exit 0; fi
+if [ "$1" = -A ]; then cat "$FAKE/ps_a"; [ ! -f "$FAKE/ps_a.fails" ]; exit; fi
 p=$$
 while [ -n "$p" ] && [ "$p" != 0 ]; do
   pp=$(awk '{ sub(/.*\) /, ""); print $2 }' "/proc/$p/stat")
@@ -68,8 +68,12 @@ def run_script(
     who: str = "",
     uploads_age_s: int | None = None,
     now: int | None = None,
+    errors: dict[str, str] | None = None,
+    fails: tuple[str, ...] = (),
 ) -> str:
-    """Run the shipped script with fake tools. Times in the fake outputs are `{now-N}` templates."""
+    """Run the shipped script with fake tools. Times in the fake outputs are `{agoN}` templates.
+
+    `errors`: what tmux says when `clients` or `panes` fails. `fails`: tools (who, ss, ps_a, find) that exit 1."""
     now = int(time.time()) if now is None else now
     fake, bin_, home = scratch / "fake", scratch / "bin", scratch / "home"
     for d in (fake, bin_, home):
@@ -86,11 +90,16 @@ def run_script(
         files["clients"] = clients
     for name, text in files.items():
         (fake / name).write_text(fill(text))
+    for name, text in (errors or {}).items():
+        (fake / f"{name}.err").write_text(text)
+    for name in fails:
+        (fake / f"{name}.fails").touch()
     tools = {
         "tmux": FAKE_TMUX,
         "ps": FAKE_PS,
-        "who": '#!/bin/sh\ncat "$FAKE/who"\n',
-        "ss": '#!/bin/sh\ncat "$FAKE/ss"\n',
+        "who": '#!/bin/sh\ncat "$FAKE/who"; [ ! -f "$FAKE/who.fails" ]\n',
+        "ss": '#!/bin/sh\ncat "$FAKE/ss"; [ ! -f "$FAKE/ss.fails" ]\n',
+        "find": f'#!/bin/sh\n{shutil.which("find")} "$@"; r=$?; [ ! -f "$FAKE/find.fails" ] && exit $r\n',
         "date": f"#!/bin/sh\necho {now}\n",
     }
     if awk == "busybox":
@@ -132,6 +141,45 @@ def test_nothing_running_is_idle(scratch, awk):
     out = run_script(scratch, awk, clients=None)
     assert verdict_of(out) == "verdict: idle", out
     assert inuse.parse_script_output(out) == ("idle", [])
+
+
+# --- a check that fails is never "idle" --------------------------------------------------------------
+
+DENIED = "error connecting to /tmp/tmux-1000/default (Permission denied)\n"
+
+
+@pytest.mark.parametrize(
+    ("case", "says"),
+    [
+        ({"errors": {"clients": DENIED}}, "tmux: unexpected: error connecting"),
+        ({"errors": {"panes": DENIED}}, "could not check: tmux windows (error connecting"),
+        ({"errors": {"panes": "server exited unexpectedly\n"}}, "could not check: tmux windows (server exited"),
+        ({"fails": ("who",)}, "could not check: ssh terminals (who failed)"),
+        ({"fails": ("ps_a",)}, "could not check: running programs (ps failed)"),
+        ({"fails": ("ss",)}, "could not check: ssh connections (ss failed)"),
+        ({"fails": ("find",), "uploads_age_s": 4000}, "could not check: ~/Uploads (find failed)"),
+        ({"ps_a": "9 sshd-session: pi@pts/0\n"}, "could not check: ssh terminals (who does not list pts/0)"),
+        ({"ps_a": "9 sshd: pi@pts/0,pts/3\n", "who": "pi pts/3 2026-12-12 09:00 01:00 77 (1.2.3.4)\n"},
+         "could not check: ssh terminals (who does not list pts/0)"),
+    ],
+)  # fmt: skip
+def test_a_failed_check_is_unknown_and_named(scratch, awk, case, says):
+    out = run_script(scratch, awk, **case)
+    assert verdict_of(out) == "verdict: unknown (treat as in use)", out
+    verdict, signals = inuse.parse_script_output(out)
+    assert verdict == "unknown" and any(says in s for s in signals), signals
+
+
+def test_no_tmux_socket_is_no_clients(scratch, awk):
+    none = "error connecting to /tmp/tmux-1000/default (No such file or directory)\n"
+    out = run_script(scratch, awk, errors={"clients": none, "panes": none})
+    assert verdict_of(out) == "verdict: idle", out
+
+
+def test_an_idle_terminal_that_who_lists_is_idle(scratch, awk):
+    out = run_script(scratch, awk, who="pi pts/0 2026-12-12 09:00 01:00 77 (1.2.3.4)\n",
+                     ps_a="9 sshd-session: pi@pts/0\n9 sshd-session: pi@notty\n")  # fmt: skip
+    assert verdict_of(out) == "verdict: idle", out
 
 
 # --- tmux clients: 5 minutes ----------------------------------------------------------------------
