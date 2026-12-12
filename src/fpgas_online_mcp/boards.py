@@ -359,6 +359,10 @@ def _text_or_none(value) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+# A board's serial or FPGA identifier, e.g. fd1a167bd863a198 or 0x0038a44663258854.
+_BOARD_ID = re.compile(r"[0-9A-Za-z_.-]{1,64}")
+
+
 def registry_facts(entry: dict) -> dict:
     """What board_status shows from a welland Pi's registry entry: "boot_check" {"result", "at"},
     "boards" [{"type", "id", "result", "tests"}] and "fleet_page" (the human page with the boot check history,
@@ -372,7 +376,12 @@ def registry_facts(entry: dict) -> dict:
         if not isinstance(b, dict):
             continue
         tests = b.get("tests")
-        board = {k: _text_or_none(b.get(k)) for k in ("type", "id", "result")}
+        board_id = b.get("id")  # a board's own word: show it only when it looks like one
+        board = {
+            "type": _text_or_none(b.get("type")),
+            "id": board_id if isinstance(board_id, str) and _BOARD_ID.fullmatch(board_id) else None,
+            "result": _text_or_none(b.get("result")),
+        }
         if isinstance(tests, dict):
             board["tests"] = {str(k): v for k, v in tests.items() if isinstance(v, str)}
         boards.append(board)

@@ -82,31 +82,45 @@ async def inventory(c: BrokerClient) -> None:
         print(f"    {r['more']}")
 
 
-def refusal(target: str, board: dict) -> str | None:
+def protected_among(serials: list) -> str | None:
+    found = sorted(PROTECTED_SERIALS.intersection(str(s).lower() for s in serials if s))
+    return f"it is or carries {', '.join(found)}, one of the boards never to touch" if found else None
+
+
+def pi_refusal(pi: dict) -> str | None:
+    """Why the welland Pi with this board_status must not be cycled, or None."""
+    boards = pi.get("boards")
+    if not boards:
+        return "the Pi does not say which boards it carries"
+    # Other kinds may have no serial: a Fomu has none.
+    if any(str(b.get("type") or "TT").startswith("TT") and not b.get("id") for b in boards):
+        return "the Pi carries a Tiny Tapeout board, or one of unknown kind, that did not give its serial"
+    return protected_among([b.get("id") for b in boards])
+
+
+async def refusal(c: BrokerClient, target: str, board: dict) -> str | None:
     """Why --power must leave `target` alone, from its board_status, or None.
 
     What cannot be told counts as a reason: a Pi that does not say which boards it carries may carry
-    a protected one. (ps1 never says it; its protected hosts are in PROTECTED by name.)
+    a protected one. (ps1 never says it; its protected hosts are in PROTECTED by name.) Which boards a
+    Pi carries is the broker's copy of the registry, up to a minute old: a board moved within that
+    minute is not seen.
     """
     site = target.strip().partition(":")[0]
     if site == "welland":
-        boards = board.get("boards")
-        if not boards:
-            return "it does not say which boards it carries"
-        serials = [b.get("id") for b in boards if str(b.get("type") or "TT").startswith("TT")]
-        if None in serials:  # other kinds may have none: a Fomu has no serial
-            return "it carries a Tiny Tapeout board, or one of unknown kind, that did not give its serial"
-    elif site == "tinytapeout":
-        serials = [board.get("usb_serial")]
-        host = board.get("host")
-        if None in serials or host is None:
-            return "its serial or its Pi is not known now"
-        if host in PROTECTED:
-            return f"it is on {host}, one of the boards never to touch"
-    else:
+        return pi_refusal(board)
+    if site != "tinytapeout":
         return None
-    found = sorted(PROTECTED_SERIALS.intersection(serials))
-    return f"it is or carries {', '.join(found)}, one of the boards never to touch" if found else None
+    # A cycle takes the whole Pi, so whatever else is on it counts too.
+    serial, host = board.get("usb_serial"), board.get("host")
+    if not serial or not host:
+        return "its serial or its Pi is not known now"
+    if host in PROTECTED:
+        return f"it is on {host}, one of the boards never to touch"
+    pi, _ = await step(f"board_status of its Pi {host}", c, "board_status", board=host, check_use=False)
+    if not pi:
+        return f"its Pi {host} could not be looked up"
+    return protected_among([serial]) or pi_refusal(pi["board"])
 
 
 async def exercise(c: BrokerClient, board: str, power: bool) -> None:
@@ -115,7 +129,7 @@ async def exercise(c: BrokerClient, board: str, power: bool) -> None:
     if err or not r:
         print("    skipped: no status")
         return
-    why = refusal(board, r["board"]) if power else None
+    why = await refusal(c, board, r["board"]) if power else None
     if why:
         print(f"    --power refuses {board}: {why}")
         failures.append("power_cycle refused")
