@@ -391,12 +391,14 @@ slug with no board `{"reachable":false,"clients":null,"idle":null}` (the respons
   present` and `failed: ...` are not idle either. A chip board normally says `not an fpga
   board`, and `in use` as above; nothing else it says is about use. It has its own rule below.
   `idle_display` is `null` when the board is not reachable, or when its Pi runs without an
-  idle display: unknown for an FPGA board.
+  idle display (not the default): unknown for an FPGA board; a chip board is then judged by
+  `clients` alone, which misses a visitor who is held.
+- `board.present: false` means the Pi does not see the board on USB: unknown, for both kinds.
 - **Idle** (FPGA board) is `reachable: true`, `clients: 0` and `idle_display.state` `loaded`
   or `left: <design>` on two reads at least 15 s apart. Anything else is not idle.
-- **Idle** (chip board) is `reachable: true`, `clients: 0` and an `idle_display.state` other
-  than `in use` on two reads at least 15 s apart. `clients` above 0 or `in use` is in use;
-  anything unreadable is unknown.
+- **Idle** (chip board) is `reachable: true`, `board.present: true`, `clients: 0` and
+  an `idle_display.state` other than `in use` on two reads at least 15 s apart. `clients`
+  above 0 or `in use` is in use; anything unreadable is unknown.
 - **A welland Pi that carries a Tiny Tapeout board** (a registry board whose `type` starts
   with `TT`) is in use when that board is: the registry board's `id` is the board's USB serial
   (`board.usb_serial` in `status.json`), which finds its slug; apply the site rule as well as
