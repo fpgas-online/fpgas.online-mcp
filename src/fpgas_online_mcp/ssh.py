@@ -223,6 +223,13 @@ class SshManager:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
 
+    @staticmethod
+    async def _exited(proc) -> None:
+        """Return when the process is gone. asyncio's proc.wait() also waits for its pipes to close, which a
+        left-over process can hold open: the command would then count as timed out although it ended."""
+        while proc.returncode is None:
+            await asyncio.sleep(0.02)
+
     async def _supervise(self, args, timeout, *, env=None, stdout, reader=None):
         """Spawn in its own session, wait at most `timeout`, kill the group on timeout or cancellation.
 
@@ -242,12 +249,12 @@ class SshManager:
         timed_out = False
         try:
             try:
-                await asyncio.wait_for(proc.wait(), timeout)
+                await asyncio.wait_for(self._exited(proc), timeout)
             except TimeoutError:
                 timed_out = True
                 self._kill(proc)
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(proc.wait(), GRACE_S)
+                    await asyncio.wait_for(self._exited(proc), GRACE_S)
             if task:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(task, GRACE_S)

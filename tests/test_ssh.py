@@ -237,10 +237,19 @@ async def test_output_is_kept_when_a_left_over_process_holds_the_pipe(env, monke
     assert (r.output, r.exit_status, r.timed_out) == ("kept\n", 3, False)
 
 
-async def test_a_cancelled_run_leaves_no_process(env):
+async def test_a_cancelled_run_leaves_no_process(env, monkeypatch):
+    """The local ssh is stopped (the command on the host has its own time limit)."""
+    procs = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def spy(*a, **kw):
+        procs.append(await spawn(*a, **kw))
+        return procs[-1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spy)
     mgr, sites, cfg, log = env
     pidfile = cfg.parent / "run.pid"
-    t = asyncio.create_task(mgr.run(BOARD, f"echo $$ > {pidfile}; exec sleep 30", 30))
+    t = asyncio.create_task(mgr.run(BOARD, f"echo $$ > {pidfile}; exec sleep 3", 30))
     async with asyncio.timeout(5):
         while not (pidfile.exists() and pidfile.read_text().strip()):
             await asyncio.sleep(0.02)
@@ -248,8 +257,9 @@ async def test_a_cancelled_run_leaves_no_process(env):
     with pytest.raises(asyncio.CancelledError):
         await t
     async with asyncio.timeout(5):
-        while os.path.exists(f"/proc/{int(pidfile.read_text())}"):
-            await asyncio.sleep(0.05)
+        while procs[-1].returncode is None:
+            await asyncio.sleep(0.02)
+    assert procs[-1].returncode == -signal.SIGKILL
 
 
 async def test_run_wraps_command_in_remote_timeout(env):
