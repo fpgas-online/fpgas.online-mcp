@@ -38,7 +38,9 @@ Your own non-interactive `ssh host cmd` runs without a terminal and never makes 
 use `ssh -t`/`-tt`, never `exit` a shared window, never run `tmux kill-server` or
 `kill-session` (ssh.md says why).
 
-One command shows everything. Set up ssh first (ssh.md; `A` is the host's alias):
+One command shows everything. Run it whole, and give it whole to somebody who asks how to
+check: a shorter check of your own (`who`, a look at `ps`) misses people. Set up ssh first
+(ssh.md; `A` is the host's alias):
 
 ```sh
 A=fo-ps1-pi3      # or fo-welland-pi-sw1-p2
