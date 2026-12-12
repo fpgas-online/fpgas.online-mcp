@@ -9,8 +9,13 @@ off by a caller that dies) after checks that stand in for the in-use check:
 - a port of a claimed board is refused;
 - a trunk or uplink, a port without PoE, and a port whose PoE is switched off are refused (somebody
   switched it off; a cycle would leave it on);
-- a device that nobody knows but that works (a link, a MAC), a Pi on the setup port, and a port that
-  powers nothing need `override_reason`.
+- readings the site could not refresh (the switch does not answer it), and rows without the fields
+  these checks need, are refused: what is not known is not taken as safe;
+- a device that nobody knows but that works (a link, a MAC) or whose link is disabled at the switch, a Pi
+  on the setup port, and a port that powers nothing need `override_reason`.
+
+The site calls a Pi `missing` after 6 hours without a word from it, so a registered Pi that hung an hour
+ago still holds its port: it goes through claim_board and power_cycle.
 
 Afterwards the port is watched until a board checks in on it or the time is up. Nothing checking in is a
 result, not a failure: the timeline says how far the device got.
@@ -26,6 +31,8 @@ POLL_S = 10.0
 DEFAULT_WATCH_S = 180
 MAX_WATCH_S = 600
 MAX_ERROR_LEN = 300
+# without one of these in the row, the port's state is not known
+NEEDED = ("role", "can_power", "poe_action", "poe_state", "link_up", "admin_enabled", "macs", "machines")
 
 
 class PortRefused(Exception):
@@ -42,9 +49,17 @@ def find_row(switches: list[dict], switch: int, port: int) -> dict:
     if chosen is None:
         known = ", ".join(str(s.get("index")) for s in switches)
         raise PortRefused(f"welland has no switch {switch}; the switches are {known}")
+    if chosen.get("reachable") is not True:
+        raise PortRefused(
+            f"the site's readings of switch {switch} are old ({chosen.get('status') or 'no status'}), so the port's "
+            "state is not known"
+        )
     row = next((r for r in chosen.get("ports") or [] if isinstance(r, dict) and r.get("port") == port), None)
     if row is None:
         raise PortRefused(f"switch {switch} has no port {port}")
+    absent = [key for key in NEEDED if key not in row]
+    if absent:
+        raise PortRefused(f"the site says nothing of {', '.join(absent)} of switch {switch} port {port}")
     return row
 
 
@@ -84,16 +99,19 @@ def check(row: dict, machines: list[dict], switch: int, port: int, override_reas
             raise PortRefused(
                 f"not cycling {where}: welland:{m.get('hostname')} is on it (condition {m.get('condition')}). Claim "
                 "that board and use power_cycle, which checks that nobody is using it (if it is hung, its claim "
-                "needs override_reason)"
+                "needs override_reason; if the site does not offer it, also allow_unoffered). The site calls a Pi "
+                "missing after 6 hours of silence"
             )
     doubts = []
-    if live:
+    if any(m.get("setup_port") is True for m in here):
         doubts.append("a Pi on the setup port is on it, which somebody may be setting up")
     elif row.get("link_up") or row.get("macs"):
         doubts.append(
             f"a device that never registered has a link on it ({row.get('badge_words') or 'link up'}), so it may be "
             "working"
         )
+    if row.get("admin_enabled") is not True:
+        doubts.append("its link is disabled at the switch, so a working device would show no link either")
     if state != "delivering" and state != "fault":
         doubts.append(f"it powers nothing (PoE {state or 'unknown'}), so a cycle is unlikely to help")
     if doubts and not override_reason:
@@ -164,8 +182,15 @@ async def cycle_port(
             return {**result, "message": f"the switch did not confirm off, then on: {said}", "steps": steps}
         steps.append(f"switched off and on at +{clock() - t0:.0f} s")
 
+    # The power is off by now, so whatever checked in until this reading did so before the cycle.
+    try:
+        row, machines = await _read(sites, switch, port)
+        known |= _by_serial(on_port(machines, row, switch, port))
+    except (SiteError, PortRefused) as e:
+        steps.append(f"not read again right after the toggle ({e}): a board that checked in just before it may count")
+
     timeline: list[str] = []
-    last, unread = before, 0
+    last, after, unread = before, None, 0
     while clock() - t0 < watch_s:
         await sleep(min(POLL_S, watch_s - (clock() - t0)))
         try:
@@ -177,7 +202,7 @@ async def cycle_port(
         if (now["poe_state"], now["link"]) != (last["poe_state"], last["link"]):
             watts = f", {now['watts']} W" if now["watts"] else ""
             timeline.append(f"+{at:.0f} s: PoE {now['poe_state']}{watts}, {now['link']}")
-        last = now
+        last = after = now
         back = [m for m in on_port(machines, row, switch, port) if _is_back(m, known.get(str(m.get("serial"))))]
         if back:
             result["checked_in"] = f"welland:{back[0].get('hostname')}"
@@ -189,6 +214,13 @@ async def cycle_port(
     if result["checked_in"]:
         result["ok"] = True
         message = f"{result['checked_in']} checked in after {watched}"
+    elif after is None:
+        result["ok"] = not unsure
+        done = f"it is not known whether the port was cycled ({unsure})" if unsure else "the port was cycled"
+        message = (
+            f"{done}, and the site could not be read for {watched}, so it is not known what the device does: look at "
+            "switch_ports before anything else"
+        )
     elif unsure:
         message = (
             f"not known whether the port was cycled ({unsure}), and no board checked in within {watched}: look at "
@@ -198,9 +230,9 @@ async def cycle_port(
         result["ok"] = True
         message = (
             f"the port was cycled, but no board checked in within {watched}; the device is at PoE "
-            f"{last['poe_state']}, {last['link']}. Do not cycle it again at once: tell the user"
+            f"{after['poe_state']}, {after['link']}. Do not cycle it again at once: tell the user"
         )
-    return {**result, "message": message, "after": last, "timeline": timeline, "steps": steps}
+    return {**result, "message": message, "after": after, "timeline": timeline, "steps": steps}
 
 
 def _is_back(now: dict, before: dict | None) -> bool:

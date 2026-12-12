@@ -432,13 +432,14 @@ def build_server(fe: Frontend) -> MCPServer:
         ),
         (
             cycle_port,
-            "Power-cycle a welland switch port that no live board holds: a device that hung before it got an address "
-            "or registered, or a board that is missing. Needs no claim (there is no board to claim). Refuses a port "
-            "of a live or claimed board (use claim_board and power_cycle), trunks and uplinks, and a port whose PoE "
-            "was switched off. Asks for override_reason (only if the user agrees) when an unregistered device has a "
-            "link on the port, or the port powers nothing. Cuts the power of whatever is on the port: tell the user "
-            "first. Then watches the port, 3 minutes by default, and reports PoE, link and any board that checks in; "
-            "ok means the switch cycled the port, checked_in says whether a board came back. Not for ps1.",
+            "Power-cycle a welland switch port that no live board holds: a device that hung before it got an "
+            "address or registered, or a board that is missing (silent for over 6 hours). Needs no claim (there is "
+            "no board to claim). Refuses a port of a live or claimed board (use claim_board and power_cycle), "
+            "trunks and uplinks, and a port whose PoE was switched off. Asks for override_reason (only if the user "
+            "agrees) when an unregistered device has a link on the port, its link is disabled, or the port powers "
+            "nothing. Cuts the power of whatever is on the port: tell the user first. Then watches the port, 3 "
+            "minutes by default, and reports PoE, link and any board that checks in; ok means the switch cycled the"
+            " port, checked_in says whether a board came back. Not for ps1.",
             _hints(False, True, False, destructive=True, title="Power-cycle a switch port"),
         ),
         (

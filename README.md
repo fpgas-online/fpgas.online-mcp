@@ -98,8 +98,11 @@ read over ssh with its boot id), never because it merely answers.
 `cycle_port` is for a port without a live board. It refuses the port of a live or
 claimed board (claim that board and use `power_cycle`), a trunk or uplink, and a port
 whose PoE somebody switched off. It asks for `override_reason` (only when the user
-agrees) when a device that never registered has a link on the port, when a Pi is on the
-setup port, or when the port powers nothing. `ok` says that the switch cycled the port;
+agrees) when a device that never registered has a link on the port, when the link is
+disabled at the switch, when a Pi is on the setup port, or when the port powers nothing.
+welland calls a Pi `missing` after 6 hours without a word from it, so a registered Pi
+that hung more recently still counts as live here: claim it (`allow_unoffered` when it is
+not offered, `override_reason` when its use cannot be checked) and use `power_cycle`. `ok` says that the switch cycled the port;
 `checked_in` names the board that came back, or is null.
 
 welland offers a Pi (lists it on `/fpgas/`, with a board page) only when its boot

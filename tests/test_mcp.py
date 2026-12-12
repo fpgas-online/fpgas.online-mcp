@@ -224,6 +224,48 @@ async def test_cycle_port(stack):
         assert json.loads(stack.site.requests[-1].content) == {"port": "1", "switch": 1}
 
 
+class FakeCycle:
+    """In place of port_cycle.cycle_port: holds the call open and keeps its should_stop."""
+
+    def __init__(self):
+        self.started, self.gate, self.should_stop = asyncio.Event(), asyncio.Event(), None
+
+    async def __call__(self, switch, port, sites, override, watch_s, *, should_stop):
+        self.should_stop = should_stop
+        self.started.set()
+        await self.gate.wait()
+        return {"switch": switch, "port": port, "ok": True, "message": "done"}
+
+
+async def test_cycle_port_stops_for_a_claim_taken_during_the_check(stack):
+    stack.state.cycle_port = cycle = FakeCycle()
+    async with stack.session("other@host") as other, stack.session() as c:
+        t = asyncio.create_task(call(c, "cycle_port", switch=2, port=11, purpose="t"))
+        await asyncio.wait_for(cycle.started.wait(), 5)
+        assert cycle.should_stop() is None
+        # a second call for the same port is refused while the first one watches it, another port is not
+        assert "another call" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
+        ok(await call(other, "claim_board", board=TT_CHIP, purpose="theirs"))  # the board's Pi is on 2/11
+        assert "claimed by other@host" in cycle.should_stop()
+        cycle.gate.set()
+        ok(await t)
+        assert "claimed by" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
+    assert stack.state.ports_cycling == set()
+
+
+async def test_cycle_port_stops_when_the_caller_hangs_up(stack):
+    stack.state.cycle_port = cycle = FakeCycle()
+    c = await client.connect("me:1@host", spawn=False)
+    t = asyncio.create_task(c.call("cycle_port", switch=2, port=14, purpose="t"))
+    await asyncio.wait_for(cycle.started.wait(), 5)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    await asyncio.sleep(0.1)
+    assert cycle.should_stop() == "the caller hung up"
+    cycle.gate.set()
+
+
 async def test_cycle_port_refuses_the_port_of_a_claimed_board(stack):
     async with stack.session("other@host") as other, stack.session() as c:
         ok(await call(other, "claim_board", board=WELLAND, purpose="theirs"))

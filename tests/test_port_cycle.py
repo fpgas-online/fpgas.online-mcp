@@ -16,6 +16,7 @@ def row(**kw):
         "role": "",
         "can_power": True,
         "poe_action": "off",
+        "admin_enabled": True,
         "poe_state": "delivering",
         "watts": "2.0",
         "link_up": False,
@@ -31,9 +32,12 @@ def pi(condition="missing", last_seen="2026-12-01T00:00:00+00:00", **kw):
 
 
 class Sites:
-    """Serves the (row, machines) of each read in turn, the last one for ever; records toggles."""
+    """Serves the (row, machines) of each read in turn, the last one for ever; records toggles.
 
-    def __init__(self, *reads, answer=None):
+    cycle_port reads once before the toggle, once right after it, then every 10 s."""
+
+    def __init__(self, *reads, answer=None, reachable=True):
+        self.reachable = reachable
         self.reads = list(reads)
         self.answer = answer or ToggleResult(200, {"30": ["off", "on"]}, None)
         self.toggles = []
@@ -44,7 +48,8 @@ class Sites:
         if isinstance(now, Exception):
             self.reads.pop(0)
             raise now
-        return [{"index": 1, "ports": []}, {"index": 2, "ports": [now[0]]}], None
+        one = {"index": 1, "reachable": True, "ports": []}
+        return [one, {"index": 2, "reachable": self.reachable, "status": "a status", "ports": [now[0]]}], None
 
     async def welland_registry(self, live=False):
         assert live
@@ -77,7 +82,8 @@ async def refused(sites, **kw):
 
 async def test_a_stuck_device_is_cycled_and_its_return_is_reported():
     up = row(link_up=True, badge_words="link up at 1G", watts="4.1")
-    sites = Sites((row(), []), (row(poe_state="searching", watts=""), []), (up, []), (up, [pi("attention")]))
+    off = (row(poe_state="searching", watts=""), [])
+    sites = Sites((row(), []), off, off, (up, []), (up, [pi("attention")]))
     r = await cycle(sites)
     assert sites.toggles == [("welland", "30", 2)]
     assert r["ok"] is True and r["checked_in"] == f"welland:{NAME}"
@@ -99,8 +105,7 @@ async def test_nothing_checking_in_is_said_and_is_not_a_failure():
 
 async def test_a_missing_board_counts_as_back_only_when_its_last_seen_moves_on():
     old, new = pi("missing"), pi("attention", "2026-12-12T02:00:00+00:00")
-    same = pi("attention")  # the condition alone proves nothing
-    r = await cycle(Sites((row(), [old]), (row(), [same]), (row(), [new])))
+    r = await cycle(Sites((row(), [old]), (row(), [old]), (row(), [old]), (row(), [new])))
     assert r["checked_in"] == f"welland:{NAME}" and r["timeline"][-1].startswith("+20 s")
     assert f"({NAME} was here and is missing)" in r["steps"][0]
 
@@ -128,7 +133,8 @@ async def test_a_live_board_under_another_name_is_found_by_the_switch_page():
         ({"role": "gateway trunk"}, "not a board port (gateway trunk)"),
         ({"role": "uplink", "can_power": False}, "not a board port (uplink)"),
         ({"can_power": False, "power_title": "no PoE on this port"}, "no PoE on this port"),
-        ({"poe_action": "on", "poe_state": "disabled"}, "switched off"),
+        ({"poe_action": "on"}, "switched off"),
+        ({"poe_state": "disabled"}, "switched off"),
     ],
 )
 async def test_ports_that_are_never_cycled(change, words):
@@ -142,6 +148,7 @@ async def test_ports_that_are_never_cycled(change, words):
         ({"macs": ["aa:bb"]}, "never registered has a link"),
         ({"poe_state": "searching", "watts": ""}, "powers nothing"),
         ({"poe_state": None}, "powers nothing"),
+        ({"admin_enabled": False}, "link is disabled at the switch"),
     ],
 )
 async def test_doubtful_ports_need_the_users_word(change, words):
@@ -162,8 +169,53 @@ async def test_a_pi_on_the_setup_port_needs_the_users_word_and_a_new_boot():
     assert "setup port" in await refused(Sites(before))
     beat = (row(), [at("one", "2026-12-12T02:01:00+00:00")])  # checked in just before it lost its power
     back = (row(), [at("two", "2026-12-12T02:02:00+00:00")])
-    r = await cycle(Sites(before, beat, back), override_reason="Tim is setting it up and asked")
+    r = await cycle(Sites(before, beat, beat, back), override_reason="Tim is setting it up and asked")
     assert r["checked_in"] and r["timeline"][-1].startswith("+20 s")
+
+
+async def test_a_missing_pi_on_the_setup_port_needs_the_users_word():
+    assert "setup port" in await refused(Sites((row(), [pi(setup_port=True)])))
+
+
+async def test_a_port_with_a_poe_fault_is_cycled_without_an_override():
+    sites = Sites((row(poe_state="fault", watts=""), []))
+    r = await cycle(sites, watch_s=10)
+    assert r["ok"] is True and len(sites.toggles) == 1
+
+
+async def test_old_readings_are_never_trusted():
+    text = await refused(Sites((row(), []), reachable=False), override_reason="yes")
+    assert "readings of switch 2 are old (a status)" in text
+
+
+@pytest.mark.parametrize("key", port_cycle.NEEDED)
+async def test_a_row_without_a_needed_field_is_refused(key):
+    part = row()
+    del part[key]
+    assert f"says nothing of {key}" in await refused(Sites((part, [])), override_reason="yes")
+
+
+async def test_a_check_in_just_before_the_power_cut_is_not_a_return():
+    """Seen in the reading right after the toggle: the board can not have booted by then."""
+    beat = pi("attention", "2026-12-12T02:00:00+00:00")
+    r = await cycle(Sites((row(), [pi()]), (row(), [beat])), watch_s=60)
+    assert r["checked_in"] is None
+    r = await cycle(Sites((row(), []), (row(), [pi("attention")])), watch_s=60)  # newly registered
+    assert r["checked_in"] is None
+
+
+async def test_nothing_is_claimed_when_no_reading_worked_after_the_toggle():
+    class Down(Sites):
+        async def welland_switches(self, live=False):
+            if self.toggles:
+                raise SiteError("down")
+            return await super().welland_switches(live)
+
+    r = await cycle(Down((row(), [])), watch_s=30)
+    assert r["ok"] is True and r["after"] is None and "not known what the device does" in r["message"]
+    assert "no board checked in" not in r["message"]
+    r = await cycle(Down((row(), []), answer=SiteError("gone")), watch_s=30)
+    assert r["ok"] is False and "not known whether the port was cycled (gone)" in r["message"]
 
 
 async def test_unknown_switch_and_port():
@@ -199,7 +251,7 @@ async def test_a_lost_answer_is_never_sent_again():
 
 
 async def test_failed_readings_while_watching_are_counted():
-    sites = Sites((row(), []), SiteError("down"), SiteError("down"), (row(), [pi("operational")]))
+    sites = Sites((row(), []), (row(), []), SiteError("down"), SiteError("down"), (row(), [pi("operational")]))
     r = await cycle(sites)
     assert r["checked_in"] and "2 readings of the site failed while watching" in r["steps"]
 

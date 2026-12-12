@@ -269,7 +269,10 @@ class SiteClient:
         return page
 
     async def toggle(self, site: str, port: str, switch: int | None) -> ToggleResult:
-        """POST a power toggle. Never cached. The port is always sent as a string."""
+        """POST a power toggle. Never cached. The port is always sent as a string.
+
+        SiteError when the answer is lost, which includes a 5xx that is not the site's own (a proxy's
+        page): the switch may have been switched all the same."""
         body: dict = {"port": str(port)}
         if switch is not None:
             body["switch"] = switch
@@ -284,6 +287,8 @@ class SiteClient:
             if not isinstance(answer, dict):
                 raise ValueError
         except ValueError:
+            if resp.status_code >= 500:
+                raise SiteError(f"{site}: HTTP {resp.status_code}, and not from the site itself") from None
             answer = {"error": resp.text[:200]}
         try:
             retry_after = int(resp.headers["Retry-After"])

@@ -104,6 +104,7 @@ class State:
     inuse_check: Callable = inuse.check
     power_cycle: Callable = power.power_cycle
     cycle_port: Callable = port_cycle.cycle_port
+    ports_cycling: set[tuple[int, int]] = field(default_factory=set)  # (switch, port) of running cycle_port calls
     conn_claims: dict[Conn, set[str]] = field(default_factory=dict)
     holder_conns: dict[str, set[Conn]] = field(default_factory=dict)
 
@@ -824,7 +825,12 @@ async def op_cycle_port(state: State, args: dict, conn: Conn) -> dict:
 
     if (why := should_stop()) is not None:
         raise BrokerError("claimed", f"not cycling switch {switch} port {port}: {why}; ask the user")
+    if (switch, port) in state.ports_cycling:
+        raise BrokerError(
+            "busy", f"switch {switch} port {port} is being cycled and watched by another call; wait for it"
+        )
     log.info("cycle_port switch %s port %s by %s: %s (override: %s)", switch, port, conn.holder, purpose, override)
+    state.ports_cycling.add((switch, port))
     try:
         result = await state.cycle_port(switch, port, state.sites, override, watch_s, should_stop=should_stop)
     except port_cycle.PortRefused as e:
@@ -833,6 +839,8 @@ async def op_cycle_port(state: State, args: dict, conn: Conn) -> dict:
         raise BrokerError(
             "site_unavailable", f"nothing was sent to the switch: {e}; the port's state must be read first"
         ) from e
+    finally:
+        state.ports_cycling.discard((switch, port))
     log.info("cycle_port switch %s port %s: %s", switch, port, result["message"])
     return {**result, "as_of": _now()}
 
