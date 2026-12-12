@@ -330,7 +330,8 @@ def test_rejects_unsafe_dirs(tmp_path):
 
 async def test_control_path_too_long_is_refused(env):
     mgr, sites, cfg, log = env
-    mgr.check_paths = True  # the test dirs are longer than a real ssh could use
+    mgr.check_paths = True
+    mgr._runtime_dir = mgr._runtime_dir / ("d" * 100)  # too long wherever the checkout is
     with pytest.raises(PathTooLong, match="XDG_RUNTIME_DIR"):
         await mgr.ensure_master(BOARD)
     assert sites.calls == 0 and not entries(log)

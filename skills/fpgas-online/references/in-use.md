@@ -289,7 +289,8 @@ count, not the connection list.
   not sshd), and only for 5 minutes after the last key press in its session; after that it
   is listed under `tmux windows running a program, idle` and the verdict can be `idle`. Tell
   the user what is running before you disturb it. A job that is a shell busy on its own, with
-  no child process, is missed there. On welland the login shell is a child of sshd, so `commands
+  no child process, is missed there, and so is one started with `nohup` or `&` that outlived its
+  shell. On welland the login shell is a child of sshd, so `commands
   running for other logins` lists it while the terminal is open, job or not.
 - **A forgotten program** left running in a tmux window (`minicom`, `htop`) counts as in use
   for 5 minutes after the last key press in its session, then as idle, listed with its pid,
@@ -297,11 +298,12 @@ count, not the connection list.
   disturb (a power cycle ends it).
 - **Nothing shows web-page viewers** on welland or ps1: the page itself opens no
   connection until the terminal panel runs.
-- **No claim or reservation system** exists yet (the MCP server is planned to add one).
-  The `/run/fpgas-online/` files on welland hosts (`arty.lock`, `fomu.lock`, `netv2.lock`,
-  `tt-fpga.lock`, `verify.json`) belong to the host's own board check, are root-owned and
-  empty, and were not held when looked at; they are not a way to claim a board. ps1 hosts
-  have no `/run/fpgas-online/` at all. Do not rely on them.
+- **Claims cover only this machine's agents.** The MCP server's claims are seen by the agent
+  sessions that share its broker, not by visitors or by agents on other machines. On the
+  boards themselves there is no claim or reservation: the `/run/fpgas-online/` files on
+  welland hosts (`arty.lock`, `fomu.lock`, `netv2.lock`, `tt-fpga.lock`, `verify.json`)
+  belong to the host's own board check, are root-owned and empty, and were not held when
+  looked at; they are not a way to claim a board. ps1 hosts have no `/run/fpgas-online/` at all. Do not rely on them.
 - **Quiet non-interactive work is only partly seen.** A second agent's command shows while it
   runs (the `commands running` signal), but an old master of theirs that is only holding a
   transfer or forward open, a command that has finished and left results to be collected, or
