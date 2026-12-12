@@ -86,14 +86,14 @@ def shipped_files():
 
 def test_no_stderr_discard():
     for path in shipped_files():
-        assert "2>/dev/null" not in path.read_text(), path
+        assert "2>/dev/null" not in path.read_text(errors="replace"), path
 
 
 def test_no_operator_paths():
     pattern = re.compile(r"10\.21\.|10\.99\.|tweed|:8765")
     fixtures = [p for p in (ROOT / "tests" / "fixtures").rglob("*") if p.is_file()]
     for path in shipped_files() + fixtures:
-        assert not pattern.search(path.read_text()), path
+        assert not pattern.search(path.read_text(errors="replace")), path
 
 
 def markdown_files():

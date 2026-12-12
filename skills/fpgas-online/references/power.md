@@ -176,7 +176,8 @@ A `429` response has a `Retry-After: <seconds>` header; the body says why.
 
 ## Waiting for the board to come back
 
-Poll once every 10 s and give up after 5 minutes (30 tries). Do not cycle again if it does
+Poll once every 10 s and give up after 30 tries: 5 minutes, or longer when tries run into
+their own time limit. Do not cycle again if it does
 not return. `T0` is the epoch time you noted before the request. On welland and tinytapeout,
 check the port's PoE state again (step 4 above, or `switch_ports`): it should be `delivering`
 again; a port still `searching` after the cycle has a Pi that does not draw power, which
@@ -193,14 +194,14 @@ welland: the registry's `network.boot_id` changes when the Pi has booted and che
 ```sh
 back=
 for i in $(seq 1 30); do
-  id=$(curl -sS -A fpgas-online-skill https://welland.fpgas.online/fleet/registry.json |
+  id=$(curl -sS --max-time 10 -A fpgas-online-skill https://welland.fpgas.online/fleet/registry.json |
     jq -r --arg h "$H" '[.machines[] | select(.hostname == $h) | select(.network.current_boot == true) | .network.boot_id] | last') || id=
   if [ -n "$id" ] && [ "$id" != null ] && [ "$id" != "$B" ] && ssh -o ConnectTimeout=5 "$A" 'uname -n'; then
     back=yes; echo "back after $(( $(date +%s) - T0 )) s, new boot $id"; break
   fi
   sleep 10
 done
-[ -n "$back" ] || { echo "NOT restarted/back after 5 min: boot id still $B" >&2; false; }
+[ -n "$back" ] || { echo "NOT restarted/back: boot id was $B, last read ${id:-nothing (registry not read, or no boot checked in)}" >&2; false; }
 ```
 
 ps1 (no registry): ask the host for its boot id; a host that is still booting gives
@@ -231,7 +232,7 @@ the loop waits 10 s before its first read:
 back=
 for i in $(seq 1 30); do
   sleep 10
-  u=$(curl -sS -A fpgas-online-skill "https://tinytapeout.fpgas.online/board/$S/status.json" |
+  u=$(curl -sS --max-time 10 -A fpgas-online-skill "https://tinytapeout.fpgas.online/board/$S/status.json" |
     jq -r 'if .reachable == true and .board.present == true then .uptime_s else empty end') || u=
   if [ -n "$u" ] && [ "$u" != null ] && [ "$u" -lt $(( $(date +%s) - T0 )) ]; then
     back=yes; echo "back after $(( $(date +%s) - T0 )) s, daemon up $u s"; break

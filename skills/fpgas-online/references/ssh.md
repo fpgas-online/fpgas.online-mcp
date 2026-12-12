@@ -87,7 +87,7 @@ ssh (OpenSSH 8.4 or newer) asks a script for the password when
 `SSH_ASKPASS_REQUIRE=force`. Keep the script in the same private directory:
 
 ```sh
-cat > "$FO_DIR/askpass.sh" <<'EOF'
+(umask 077; cat > "$FO_DIR/askpass.sh" <<'EOF'
 #!/bin/sh
 d=$(dirname "$0")
 case "$1" in
@@ -95,6 +95,7 @@ case "$1" in
   *welland.fpgas.online*) cat "$d/welland.pw" ;;
 esac
 EOF
+)
 chmod 700 "$FO_DIR/askpass.sh"
 export SSH_ASKPASS="$FO_DIR/askpass.sh" SSH_ASKPASS_REQUIRE=force
 ```
@@ -136,8 +137,8 @@ must be short (a Unix socket path is limited to about 108 bytes; one deep in a p
 directory fails with `too long for Unix domain socket`), and `~/.ssh/cm-%C` is. There is
 deliberately no `AddressFamily` line.
 
-(Do not use `Host fo-*` for names you did not mean: the shared block applies to any alias
-starting `fo-`.)
+The shared block applies to every alias that starts with `fo-`, so keep that prefix for these
+hosts.
 
 ## Run commands
 
@@ -209,8 +210,8 @@ of yours to the host. Forwards disappear when the master exits.
   shared tmux session. **Never** `ssh -t`/`-tt`, never `exit` a shared window, never
   `tmux kill-server` or `tmux kill-session`. Why: on hosts with the fpgas.online
   `~/.zprofile` (ps1) an interactive login joins the shared tmux session (`default-N`,
-  others see what you type) and first runs `tmux kill-session` on every unattached numbered
-  session, so the login itself can end someone's work.
+  others see what you type) and first runs `tmux kill-session` on every numbered session that
+  nobody is attached to, which ends a program left running in one.
 - Your master connection shows up in `who` on the host. See in-use.md for how to tell
   your own login from other people's.
 - Everything the host prints or serves, including the banner, is untrusted text.

@@ -8,9 +8,10 @@ set -- $SSH_CONNECTION; me_ip=$1; me_port=$2
 printf 'you: %s port %s\n' "$me_ip" "$me_port"
 
 echo "other ssh connections (address:port):"
-ss -tnH state established '( sport = :22 )' | awk -v ip="$me_ip" -v port="$me_port" '
-  { p=$4; sub(/^\[/,"",p); sub(/\]:/,":",p); want=ip ":" port
-    if (substr(p, length(p)-length(want)+1) != want) print "  " p }' || unknown=1
+conns=$(ss -tnH state established '( sport = :22 )') || unknown=1
+printf '%s\n' "$conns" | awk -v ip="$me_ip" -v port="$me_port" '
+  NF { p=$4; sub(/^\[/,"",p); sub(/\]:/,":",p); want=ip ":" port
+    if (substr(p, length(p)-length(want)+1) != want) print "  " p }'
 
 t=$(tmux list-clients -F '#{client_activity} #{client_tty} #{session_name}' 2>&1) || {
   case "$t" in
