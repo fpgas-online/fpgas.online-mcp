@@ -382,8 +382,15 @@ CHIP = board("tinytapeout", "tt-de641070db746f27", "chip board")
 
 
 async def test_chip_board_idle_needs_zero_clients_on_two_reads_apart():
-    v, ft, sites = await run_tt(tt("not an fpga board"), b=CHIP)  # idle_display.state is not used
+    v, ft, sites = await run_tt(tt("not an fpga board"), b=CHIP)
     assert v.verdict == "idle" and sites.reads == 2 and sum(ft.sleeps) >= inuse.TT_MIN_GAP_S
+
+
+@pytest.mark.parametrize("reads", [[tt("in use")], [tt("not an fpga board"), tt("in use")]])
+async def test_chip_board_in_use_without_a_client(reads):
+    """The daemon is busy on the board, or holds a visitor back who does not count as a client yet."""
+    v, _, _ = await run_tt(*reads, b=CHIP)
+    assert v.verdict == "in use" and v.signals == ["idle_display.state is 'in use'"]
 
 
 async def test_chip_board_clients_in_use():

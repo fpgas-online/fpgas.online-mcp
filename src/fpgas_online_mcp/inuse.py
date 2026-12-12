@@ -342,18 +342,21 @@ async def _check_tt(board: Board, sites, claim: Claim | None, clock, sleep, now)
 
 
 async def _check_tt_clients(board: Board, sites, clock, sleep) -> Verdict:
-    """Chip boards: idle only when `clients` (serial clients) is 0 on two reads at least TT_MIN_GAP_S
-    apart. `idle_display.state` is not used (a chip board always says 'not an fpga board')."""
+    """Chip boards: idle only when `clients` (serial clients) is 0 and `idle_display.state` is not 'in use' on
+    two reads at least TT_MIN_GAP_S apart. The daemon says 'in use' of any board, also while it is busy on the
+    board or holds a visitor back, who is not in `clients` yet; its other states are about FPGA boards only."""
     first_ok: float | None = None
     for _ in range(TT_MAX_READS):
         status, entry = await sites.tt_status(board.name, live=True)
         if (why := _usable_status(status, entry)) is not None:
             return _verdict("unknown", [why])
-        _, clients = _tt_state(status)
+        state, clients = _tt_state(status)
         if clients is None:
             return _verdict("unknown", ["status.json has no usable clients count"])
         if clients > 0:
             return _verdict("in use", [f"{clients} serial client(s) connected"])
+        if state == "in use":
+            return _verdict("in use", ["idle_display.state is 'in use'"])
         t = clock()
         if first_ok is not None and t - first_ok >= TT_MIN_GAP_S:
             return _verdict("idle", [])

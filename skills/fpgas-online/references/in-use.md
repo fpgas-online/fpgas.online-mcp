@@ -388,15 +388,15 @@ slug with no board `{"reachable":false,"clients":null,"idle":null}` (the respons
   it counts as idle like `loaded`, and your work replaces it (say which design you replaced).
   `left: the SDK is not running` is the state the Pi's boot check leaves after every boot of
   an FPGA board (it never starts the SDK); it is idle the same way. `board not
-  present` and `failed: ...` are not idle either. A chip board always says `not an fpga
-  board` (checked live), so this state says nothing about a chip board: it has its own rule
-  below.
-  `idle_display` is `null` only when the board is not reachable.
+  present` and `failed: ...` are not idle either. A chip board normally says `not an fpga
+  board`, and `in use` as above; nothing else it says is about use. It has its own rule below.
+  `idle_display` is `null` when the board is not reachable, or when its Pi runs without an
+  idle display: unknown for an FPGA board.
 - **Idle** (FPGA board) is `reachable: true`, `clients: 0` and `idle_display.state` `loaded`
   or `left: <design>` on two reads at least 15 s apart. Anything else is not idle.
-- **Idle** (chip board) is `reachable: true` and `clients: 0` on two reads at least 15 s
-  apart; `idle_display.state` is not used. `clients` above 0 is in use; anything unreadable
-  is unknown.
+- **Idle** (chip board) is `reachable: true`, `clients: 0` and an `idle_display.state` other
+  than `in use` on two reads at least 15 s apart. `clients` above 0 or `in use` is in use;
+  anything unreadable is unknown.
 - **A welland Pi that carries a Tiny Tapeout board** (a registry board whose `type` starts
   with `TT`) is in use when that board is: the registry board's `id` is the board's USB serial
   (`board.usb_serial` in `status.json`), which finds its slug; apply the site rule as well as
