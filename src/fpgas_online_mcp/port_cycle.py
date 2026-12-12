@@ -98,6 +98,33 @@ def port_state(row: dict) -> dict:
     }
 
 
+def boot_records(row: dict) -> dict:
+    """The site's boot progress of the port: netboot_at, netboot_file, kernel_sent, leased_at. Empty where it has
+    none (an older site, or no record)."""
+    boot = row.get("boot")
+    return {k: v for k, v in boot.items() if v is not None} if isinstance(boot, dict) else {}
+
+
+def boot_since(boot: dict, before: dict) -> dict:
+    """What is new in the port's boot records since `before`: {"leased_at"} and/or {"netboot_at", "netboot_file",
+    "kernel_sent"}."""
+    new = {}
+    if boot.get("leased_at") != before.get("leased_at") and "leased_at" in boot:
+        new["leased_at"] = boot["leased_at"]
+    if boot.get("netboot_at") != before.get("netboot_at") and "netboot_at" in boot:
+        new |= {k: boot.get(k) for k in ("netboot_at", "netboot_file", "kernel_sent")}
+    return new
+
+
+def boot_words(new: dict) -> str:
+    if "netboot_at" in new:
+        kernel = "a kernel was sent" if new["kernel_sent"] else "no kernel"
+        return f"the last netboot file sent to the port was {new['netboot_file']} ({kernel})"
+    if "leased_at" in new:
+        return "the device was leased an address and no netboot file sent to it is on record"
+    return "the site has no DHCP lease and no netboot file on record since the cycle"
+
+
 def check(row: dict, machines: list[dict], switch: int, port: int, override_reason: str | None) -> list[str]:
     """What was looked at before the cycle; PortRefused when it must not happen."""
     where = f"switch {switch} port {port}"
@@ -184,6 +211,7 @@ async def cycle_port(
     steps = check(row, machines, switch, port, override_reason)
     before = port_state(row)
     known = _by_serial(on_port(machines, row, switch, port))
+    records = boot_records(row)
     if (why := should_stop()) is not None:
         raise PortRefused(f"not cycling switch {switch} port {port}: {why}")
 
@@ -212,10 +240,12 @@ async def cycle_port(
     try:
         row, machines = await _read(sites, switch, port)
         known |= _by_serial(on_port(machines, row, switch, port))
+        records = boot_records(row)
     except (SiteError, PortRefused) as e:
         steps.append(f"not read again right after the toggle ({e}): a board that checked in just before it may count")
 
     timeline: list[str] = []
+    boot: dict = {}  # what the site recorded of this boot
     last, after, after_at, unread = before, None, 0.0, 0
     while clock() - t0 < watch_s:
         await sleep(min(POLL_S, watch_s - (clock() - t0)))
@@ -229,6 +259,9 @@ async def cycle_port(
             watts = f", {now['watts']} W" if now["watts"] else ""
             timeline.append(f"+{at:.0f} s: PoE {now['poe_state']}{watts}, {now['link']}")
         last, after, after_at = now, now, at
+        was, boot = boot, boot_since(boot_records(row), records) or boot
+        if boot != was:
+            timeline.append(f"+{at:.0f} s: {boot_words(boot)}")
         back = [m for m in on_port(machines, row, switch, port) if _is_back(m, known.get(str(m.get("serial"))))]
         if back:
             result["checked_in"] = f"welland:{back[0].get('hostname')}"
@@ -256,10 +289,11 @@ async def cycle_port(
         result["ok"] = True
         message = (
             f"the port was cycled, but no board checked in within {watched}; at +{after_at:.0f} s, the last "
-            f"reading, the device was at PoE {after['poe_state']}, {after['link']}. Do not cycle it again at once: "
+            f"reading, the device was at PoE {after['poe_state']}, {after['link']}; {boot_words(boot)}. Do not cycle "
+            "it again at once: "
             "tell the user"
         )
-    return {**result, "message": message, "after": after, "timeline": timeline, "steps": steps}
+    return {**result, "message": message, "after": after, "boot": boot, "timeline": timeline, "steps": steps}
 
 
 def _is_back(now: dict, before: dict | None) -> bool:

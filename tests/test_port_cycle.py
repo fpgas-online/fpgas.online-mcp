@@ -109,6 +109,37 @@ async def test_nothing_checking_in_is_said_and_is_not_a_failure():
     assert len(sites.toggles) == 1
 
 
+def boot(leased=None, at=None, file=None, kernel=False):
+    return {"leased_at": leased, "netboot_at": at, "netboot_file": file, "kernel_sent": kernel, "words": "-"}
+
+
+async def test_how_far_the_boot_got_is_reported():
+    old = (row(boot=boot("09:00", "09:01", "kernel8.img", True)), [])  # of the boot before the cycle
+    leased = (row(boot=boot("10:00", "09:01", "kernel8.img", True)), [])
+    first = (row(boot=boot("10:00", "10:01", "bootcode.bin")), [])
+    kernel = (row(boot=boot("10:02", "10:03", "kernel8.img", True)), [])
+    r = await cycle(Sites(old, old, old, leased, first, first, kernel), watch_s=60)
+    assert r["timeline"] == [
+        "+20 s: the device was leased an address and no netboot file sent to it is on record",
+        "+30 s: the last netboot file sent to the port was bootcode.bin (no kernel)",
+        "+50 s: the last netboot file sent to the port was kernel8.img (a kernel was sent)",
+    ]
+    assert r["boot"] == {
+        "leased_at": "10:02",
+        "netboot_at": "10:03",
+        "netboot_file": "kernel8.img",
+        "kernel_sent": True,
+    }
+    assert "no link; the last netboot file sent to the port was kernel8.img (a kernel was sent)." in r["message"]
+
+
+@pytest.mark.parametrize("record", [None, boot("09:00", "09:01", "kernel8.img", True), boot()])
+async def test_records_from_before_the_cycle_are_not_reported(record):
+    r = await cycle(Sites((row(boot=record), [])), watch_s=30)
+    assert r["boot"] == {} and r["timeline"] == []
+    assert "the site has no DHCP lease and no netboot file on record since the cycle" in r["message"]
+
+
 async def test_a_missing_board_counts_as_back_only_when_its_last_seen_moves_on():
     old, new = pi("missing"), pi("attention", "2026-12-12T02:00:00+00:00")
     r = await cycle(Sites((row(), [old]), (row(), [old]), (row(), [old]), (row(), [new])))

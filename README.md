@@ -81,7 +81,7 @@ verified), so expect only the HTTPS parts to work there.
 | `power_cycle` | Cycle the port and wait for a real reboot (about 8 minutes at worst) |
 | `cycle_port` | Cycle a welland switch port that no live board holds: a device that hung before it got an address, or a missing board. Needs no claim; watches the port afterwards (3 minutes) and says which board checked in, if any |
 | `fleet_details` | welland's page of one Pi (a Tiny Tapeout board: its Pi): machine, boards, network and switch port by default; boot checks, labels, registrations, events and console on request; paged, at most 8 KB, everything the Pi reports about itself wrapped as untrusted. Read-only; not for ps1 |
-| `switch_ports` | welland's switch ports (link, PoE state and watts, VLAN, LLDP names wrapped as untrusted, errors); filter by switch, port, board, problems or unregistered (a port that draws power or has a link, but where no registered machine got an address: a stuck or a new device). When the filters leave exactly one port, `detail` adds the MACs seen, the machines' last DHCP lease, whether the link is enabled at the switch, whether the site can switch the PoE, the VLANs and the gateway's interface. Read-only: it never switches a port; not for ps1 |
+| `switch_ports` | welland's switch ports (link, PoE state and watts, VLAN, LLDP names wrapped as untrusted, errors); filter by switch, port, board, problems or unregistered (a port that draws power or has a link, but where no registered machine got an address: a stuck or a new device). When the filters leave exactly one port, `detail` adds the MACs seen, the machines' last DHCP lease, whether the link is enabled at the switch, whether the site can switch the PoE, the VLANs, the gateway's interface, and `boot`: the last netboot file sent to the port and whether a kernel was. Read-only: it never switches a port; not for ps1 |
 
 `connect`, `run` and `power_cycle` need your claim. Unknown in-use state counts
 as in use.
@@ -104,7 +104,9 @@ disabled at the switch, when a Pi is on the setup port, or when the port powers 
 welland calls a Pi `missing` after 6 hours without a word from it, so a registered Pi
 that hung more recently still counts as live here: claim it (`allow_unoffered` when it is
 not offered, `override_reason` when its use cannot be checked) and use `power_cycle`. `ok` says that the switch cycled the port;
-`checked_in` names the board that came back, or is null.
+`checked_in` names the board that came back, or is null. `boot` says how far the device got, as far as the
+site recorded it since the cycle: when it was leased an address, the last netboot file sent to the
+port, and whether a kernel was. It is empty when there is no such record.
 
 welland offers a Pi (lists it on `/fpgas/`, with a board page) only when its boot
 check passed. A Pi that is up but not offered (condition `attention`) still takes
