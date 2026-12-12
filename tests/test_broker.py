@@ -9,6 +9,7 @@ import socket
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -399,6 +400,26 @@ def test_failed_spawn_is_a_broker_error(env, monkeypatch):
     with pytest.raises(BrokerError) as e:
         client._spawn()
     assert e.value.code == "start_failed" and "broker.log" in e.value.message
+
+
+async def test_a_broker_that_dies_while_starting_is_reported_at_once(env, monkeypatch):
+    monkeypatch.setattr(client, "_DETACH", client._DETACH.replace("fpgas_online_mcp.broker", "fpgas_online_mcp.none"))
+    started = time.monotonic()
+    with pytest.raises(BrokerError) as e:
+        await client.connect("a@h")
+    assert e.value.code == "start_failed" and "exited while starting" in e.value.message
+    assert time.monotonic() - started < client.START_TIMEOUT_S / 2
+    assert "fpgas_online_mcp.none" in (paths.state_dir() / "broker.log").read_text()
+
+
+async def test_a_slow_broker_is_waited_for(env, monkeypatch):
+    code = "import runpy, time; time.sleep(6); runpy.run_module('fpgas_online_mcp.broker', run_name='__main__')"
+    slow = client._DETACH.replace("'-m', 'fpgas_online_mcp.broker'", f"'-c', {code!r}")
+    assert slow != client._DETACH
+    monkeypatch.setattr(client, "_DETACH", slow)
+    c = await client.connect("a@h")
+    assert (await c.call("ping"))["pid"] != os.getpid()
+    await c.close()
 
 
 async def test_ping_says_the_last_activity_window(running, own_config_dir):
