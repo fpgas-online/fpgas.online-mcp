@@ -223,6 +223,7 @@ def test_switch_ports_every_port():
         "net_title": p2["net_title"],
         "badge_words": "link up at 1G",
         "empty": False,
+        "unregistered": False,
     }
     no_actions(r)
 
@@ -242,6 +243,31 @@ def test_switch_ports_filters():
     assert found == {(1, 11), (1, 14), (2, 2), (2, 42)}
     with pytest.raises(LookupError, match="no switch 7"):
         fleet.switch_ports(switches(), HOSTNAMES, switch=7)
+
+
+def test_one_port_has_the_detail_and_a_list_has_not():
+    r = fleet.switch_ports(switches(), HOSTNAMES, switch=1, port=2)
+    d = r["detail"]
+    assert d["macs"] == ["B8:27:EB:47:9F:D1"] and d["site_can_switch_power"] is True and d["link_enabled"] is True
+    assert d["vlan"].startswith("PVID 2102")
+    (m,) = d["machines"]
+    assert m["host"] == "pi-sw1-p2" and m["condition"] == "operational" and m["lease_at"]
+    no_actions(r)
+    assert "detail" not in fleet.switch_ports(switches(), HOSTNAMES, switch=1)
+    assert "detail" not in fleet.switch_ports(switches(), HOSTNAMES, switch=1, limit=1)  # one of many
+
+
+def test_unregistered_devices_are_marked_and_can_be_listed():
+    data = switches()
+    title = "not registered: PoE power drawn, and the gateway has leased no registered machine an address on this port"
+    data[0]["ports"][0] |= {"unregistered": "?", "unregistered_title": title, "poe_state": "delivering"}
+    r = fleet.switch_ports(data, HOSTNAMES, unregistered=True)
+    (p,) = rows(r)
+    assert (p["switch"], p["port"], p["unregistered"]) == (1, 1, True)
+    assert r["detail"]["unregistered"] == title and r["detail"]["machines"] == []
+    assert [s["index"] for s in r["switches"]] == [1]
+    none = fleet.switch_ports(switches(), HOSTNAMES, unregistered=True)
+    assert none["ports"] == [] and none["total"] == 0
 
 
 def test_switch_ports_of_a_board():

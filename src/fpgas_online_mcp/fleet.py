@@ -49,7 +49,20 @@ PORT_COLUMNS = [
     "net_title",
     "badge_words",
     "empty",
+    "unregistered",
 ]
+# the rest the site says of a port, for an answer of one port: result key -> the row's key
+PORT_DETAIL = {
+    "role": "role",
+    "unregistered": "unregistered_title",
+    "poe": "poe_title",
+    "link": "link_title",
+    "link_enabled": "admin_enabled",
+    "macs": "macs",
+    "vlan": "vlan_title",
+    "gateway_interface": "gw_title",
+    "site_can_switch_power": "can_power",
+}
 SWITCH_KEYS = ("index", "name", "model", "status", "read_at", "known_issues", "empty_ports")
 PAGE_URL = "https://welland.fpgas.online/fleet/{serial}/"
 NOT_REGISTERED = "no host with this serial has registered"  # machine.json's 404 for a serial it does not know
@@ -100,7 +113,27 @@ def port_view(row: dict, names: dict[str, str], switch: int | None = None) -> di
         elif key in UNTRUSTED_PORT and value not in (None, ""):
             value = wrap_untrusted(value if isinstance(value, str) else _compact(value))
         view[key] = value
+    if "unregistered" in view:  # the page's mark, "?" or ""
+        view["unregistered"] = bool(view["unregistered"])
     return view
+
+
+def port_detail(row: dict, names: dict[str, str]) -> dict:
+    """What the site says of one port beyond its columns, with each machine's condition and last DHCP lease."""
+    detail = {key: row.get(source) for key, source in PORT_DETAIL.items()}
+    detail["machines"] = [
+        {
+            "host": names.get(m.get("serial"), m.get("serial")),
+            "label": m.get("label"),
+            "condition": m.get("condition"),
+            "lease_at": m.get("lease_at") or None,
+            "lease_ago": m.get("lease_ago") or None,
+            "setup_port": m.get("setup_port"),
+        }
+        for m in row.get("machines") or []
+        if isinstance(m, dict)
+    ]
+    return detail
 
 
 def find_port(switches: list[dict], serial: str | None, hostname: str | None) -> tuple[int | None, dict] | None:
@@ -363,6 +396,7 @@ def switch_ports(
     port: int | None = None,
     board: tuple[str | None, str] | None = None,
     problems: bool = False,
+    unregistered: bool = False,
     offset: int = 0,
     limit: int | None = None,
     head: dict | None = None,
@@ -378,7 +412,7 @@ def switch_ports(
         target = find_port(chosen, *board)
         if target is None:
             raise LookupError(f"no switch port lists {board[1]} now")
-    rows, used = [], []
+    rows, used, shown = [], [], []
     for s in chosen:
         mine = []
         for row in s.get("ports") or []:
@@ -390,10 +424,13 @@ def switch_ports(
                 continue
             if problems and not _problem(row):
                 continue
+            if unregistered and not row.get("unregistered"):
+                continue
+            shown.append(row)
             view = port_view(row, names, s.get("index"))
             mine.append([view.get(c) for c in PORT_COLUMNS])
         rows += mine
-        if mine or (target is None and port is None and not problems):
+        if mine or (target is None and port is None and not problems and not unregistered):
             used.append({k: s.get(k) for k in SWITCH_KEYS})
     if not used:
         used = [{k: s.get(k) for k in SWITCH_KEYS} for s in chosen]
@@ -411,6 +448,8 @@ def switch_ports(
             "total": len(rows),
             "offset": offset,
         }
+        if len(shown) == 1 and n == 1:
+            result["detail"] = port_detail(shown[0], names)
         if offset + n < len(rows):
             result["next"] = offset + n
         if n < asked:

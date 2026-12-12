@@ -261,7 +261,7 @@ def fmt_switches(r: dict) -> str:
             [
                 _cell(p.get("switch")),
                 _cell(p.get("port")),
-                ",".join(_cell(m) for m in p.get("machines") or []) or "-",
+                ",".join(_cell(m) for m in p.get("machines") or []) or ("unknown" if p.get("unregistered") else "-"),
                 "up" if p.get("link_up") else "down",
                 _cell(p.get("speed")),
                 _cell(p.get("poe_state")),
@@ -277,6 +277,11 @@ def fmt_switches(r: dict) -> str:
     headers = ["SWITCH", "PORT", "MACHINES", "LINK", "SPEED", "POE", "WATTS", "VLAN", "LLDP", "ERRORS", "NET"]
     lines.append(table(headers, rows))
     lines += why
+    for key, value in (r.get("detail") or {}).items():
+        if key != "machines" and value not in (None, "", []):
+            lines.append(f"  {key}: {', '.join(value) if isinstance(value, list) else value}")
+    for m in (r.get("detail") or {}).get("machines") or []:
+        lines.append(f"  {m['host']}: {m['label']}, {m['condition']}, last lease {m['lease_at'] or '-'}")
     lines.append(f"{len(rows)} of {r.get('total')} ports, from offset {r.get('offset')}; as of {r.get('as_of')}")
     if r.get("more"):
         lines.append(r["more"])
@@ -340,7 +345,7 @@ async def _broker_op(args: argparse.Namespace) -> tuple[Any, Any]:
                     kw["limit"] = args.limit
                 return await _call(c, "fleet_details", **kw), fmt_fleet
             case "switches":
-                kw = {"problems": args.problems, "offset": args.offset}
+                kw = {"problems": args.problems, "unregistered": args.unregistered, "offset": args.offset}
                 for key in ("switch", "port", "board", "limit"):
                     if getattr(args, key) is not None:
                         kw[key] = getattr(args, key)
@@ -436,6 +441,7 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--port", type=int, help="only this port number")
     sp.add_argument("--board", help="only the port of this board (a Tiny Tapeout board: its Pi's port)")
     sp.add_argument("--problems", action="store_true", help="only ports not as they should be, or with errors")
+    sp.add_argument("--unregistered", action="store_true", help="only ports with a device the site does not know")
     sp.add_argument("--limit", type=int, help="at most this many ports")
     sp.add_argument("--offset", type=int, default=0, help="skip this many ports")
     b = add("broker", "inspect or stop the broker")
