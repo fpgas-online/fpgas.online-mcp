@@ -31,12 +31,23 @@ POLL_S = 10.0
 DEFAULT_WATCH_S = 180
 MAX_WATCH_S = 600
 MAX_ERROR_LEN = 300
+MAX_AGE_S = 60  # the site hands out an older reading, marked as answering, while it makes a new one
+FRESH_TRIES = 4
+FRESH_WAIT_S = 5.0
 # without one of these in the row, the port's state is not known
 NEEDED = ("role", "can_power", "poe_action", "poe_state", "link_up", "admin_enabled", "macs", "machines")
 
 
 class PortRefused(Exception):
     """The port was not cycled; the message says why and what to do instead."""
+
+
+class OldReading(PortRefused):
+    """The site's reading of the switch is too old to act on; it is probably making a new one now."""
+
+
+def wall_s() -> float:
+    return time.time()
 
 
 def host_name(switch: int, port: int) -> str:
@@ -53,6 +64,13 @@ def find_row(switches: list[dict], switch: int, port: int) -> dict:
         raise PortRefused(
             f"the site's readings of switch {switch} are old ({chosen.get('status') or 'no status'}), so the port's "
             "state is not known"
+        )
+    read = chosen.get("read_from_ms")
+    age = wall_s() - read / 1000 if isinstance(read, int | float) else None
+    if age is None or abs(age) > MAX_AGE_S:
+        how_old = "has no time" if age is None else f"is {age:.0f} s old by this machine's clock"
+        raise OldReading(
+            f"the site's reading of switch {switch} {how_old}, so the port's state is not known; try again in a minute"
         )
     row = next((r for r in chosen.get("ports") or [] if isinstance(r, dict) and r.get("port") == port), None)
     if row is None:
@@ -120,7 +138,7 @@ def check(row: dict, machines: list[dict], switch: int, port: int, override_reas
             "override_reason saying why"
         )
     missing = ", ".join(str(m.get("hostname")) for m in here if m.get("condition") == "missing")
-    steps = [f"no live board on it{f' ({missing} was here and is missing)' if missing and not live else ''}"]
+    steps = [] if live else [f"no live board on it{f' ({missing} was here and is missing)' if missing else ''}"]
     steps += [f"going ahead on override_reason although {d}" for d in doubts]
     return steps
 
@@ -154,7 +172,14 @@ async def cycle_port(
 
     `should_stop()` is asked just before the toggle: a reason ends it with nothing toggled.
     `ok` is whether the switch was cycled; `checked_in` the board that then checked in, or None."""
-    row, machines = await _read(sites, switch, port)
+    for left in reversed(range(FRESH_TRIES)):
+        try:
+            row, machines = await _read(sites, switch, port)
+            break
+        except OldReading:  # asking made the site read the switch again
+            if not left:
+                raise
+            await sleep(FRESH_WAIT_S)
     steps = check(row, machines, switch, port, override_reason)
     before = port_state(row)
     known = _by_serial(on_port(machines, row, switch, port))
@@ -190,7 +215,7 @@ async def cycle_port(
         steps.append(f"not read again right after the toggle ({e}): a board that checked in just before it may count")
 
     timeline: list[str] = []
-    last, after, unread = before, None, 0
+    last, after, after_at, unread = before, None, 0.0, 0
     while clock() - t0 < watch_s:
         await sleep(min(POLL_S, watch_s - (clock() - t0)))
         try:
@@ -202,7 +227,7 @@ async def cycle_port(
         if (now["poe_state"], now["link"]) != (last["poe_state"], last["link"]):
             watts = f", {now['watts']} W" if now["watts"] else ""
             timeline.append(f"+{at:.0f} s: PoE {now['poe_state']}{watts}, {now['link']}")
-        last = after = now
+        last, after, after_at = now, now, at
         back = [m for m in on_port(machines, row, switch, port) if _is_back(m, known.get(str(m.get("serial"))))]
         if back:
             result["checked_in"] = f"welland:{back[0].get('hostname')}"
@@ -229,8 +254,9 @@ async def cycle_port(
     else:
         result["ok"] = True
         message = (
-            f"the port was cycled, but no board checked in within {watched}; the device is at PoE "
-            f"{after['poe_state']}, {after['link']}. Do not cycle it again at once: tell the user"
+            f"the port was cycled, but no board checked in within {watched}; at +{after_at:.0f} s, the last "
+            f"reading, the device was at PoE {after['poe_state']}, {after['link']}. Do not cycle it again at once: "
+            "tell the user"
         )
     return {**result, "message": message, "after": after, "timeline": timeline, "steps": steps}
 

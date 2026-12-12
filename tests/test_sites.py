@@ -338,7 +338,7 @@ async def test_a_proxys_error_is_a_lost_answer(tmp_path):
     """nginx gave up waiting: the switch may have been switched all the same."""
     _, handler = toggle_site(None, httpx.Response(504, text="<html>Gateway Time-out</html>"))
     http, c = await make(tmp_path, handler)
-    with pytest.raises(SiteError, match="HTTP 504, and not from the site itself"):
+    with pytest.raises(SiteError, match="HTTP 504, and not the site's usual JSON answer"):
         await c.toggle("welland", "11", 2)
     await http.aclose()
 

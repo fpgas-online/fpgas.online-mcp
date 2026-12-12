@@ -20,11 +20,11 @@ import httpx
 import pytest
 from mcp import Client, StdioServerParameters
 from test_broker import env  # noqa: F401  (fixture)
-from test_sites import Site
+from test_sites import FIX, Site
 from tmpdir import TEST_TMP
 
 import fpgas_online_mcp
-from fpgas_online_mcp import client, guide, mcp_server, ops, paths
+from fpgas_online_mcp import client, guide, mcp_server, ops, paths, port_cycle
 from fpgas_online_mcp import ssh as ssh_mod
 from fpgas_online_mcp.broker import SOCK_NAME, Broker, serve
 from fpgas_online_mcp.cache import Cache
@@ -208,8 +208,10 @@ async def test_tool_list_and_annotations(stack):
     assert schema["properties"]["minutes"]["default"] == 30 and schema["properties"]["minutes"]["maximum"] == 240
 
 
-async def test_cycle_port(stack):
+async def test_cycle_port(stack, monkeypatch):
     """Through the broker, against the fixtures: what is refused, what is asked for, what is sent."""
+    read_ms = min(s["read_from_ms"] for s in json.loads((FIX / "welland_switches_full.json").read_text())["switches"])
+    monkeypatch.setattr(port_cycle, "wall_s", lambda: read_ms / 1000 + 1)
     toggle = ("welland.fpgas.online", "/snmp/toggle")
     async with stack.session() as c:
         live = err(await call(c, "cycle_port", switch=1, port=2, purpose="t", override_reason="yes"))

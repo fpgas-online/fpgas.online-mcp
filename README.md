@@ -96,8 +96,9 @@ toggle (Tiny Tapeout: `uptime_s`; welland and ps1: the host's `/proc/uptime`,
 read over ssh with its boot id), never because it merely answers.
 
 `cycle_port` is for a port without a live board. It refuses the port of a live or
-claimed board (claim that board and use `power_cycle`), a trunk or uplink, and a port
-whose PoE somebody switched off. It asks for `override_reason` (only when the user
+claimed board (claim that board and use `power_cycle`), a trunk or uplink, a port
+whose PoE somebody switched off, and any port of a switch the site could not read within
+the last minute. It asks for `override_reason` (only when the user
 agrees) when a device that never registered has a link on the port, when the link is
 disabled at the switch, when a Pi is on the setup port, or when the port powers nothing.
 welland calls a Pi `missing` after 6 hours without a word from it, so a registered Pi

@@ -288,7 +288,7 @@ class SiteClient:
                 raise ValueError
         except ValueError:
             if resp.status_code >= 500:
-                raise SiteError(f"{site}: HTTP {resp.status_code}, and not from the site itself") from None
+                raise SiteError(f"{site}: HTTP {resp.status_code}, and not the site's usual JSON answer") from None
             answer = {"error": resp.text[:200]}
         try:
             retry_after = int(resp.headers["Retry-After"])

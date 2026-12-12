@@ -36,7 +36,8 @@ class Sites:
 
     cycle_port reads once before the toggle, once right after it, then every 10 s."""
 
-    def __init__(self, *reads, answer=None, reachable=True):
+    def __init__(self, *reads, answer=None, reachable=True, ages=()):
+        self.ages = list(ages)  # of the readings in turn, in seconds; then 1
         self.reachable = reachable
         self.reads = list(reads)
         self.answer = answer or ToggleResult(200, {"30": ["off", "on"]}, None)
@@ -48,8 +49,13 @@ class Sites:
         if isinstance(now, Exception):
             self.reads.pop(0)
             raise now
-        one = {"index": 1, "reachable": True, "ports": []}
-        return [one, {"index": 2, "reachable": self.reachable, "status": "a status", "ports": [now[0]]}], None
+        one = {"index": 1, "reachable": True, "read_from_ms": port_cycle.wall_s() * 1000, "ports": []}
+        age = self.ages.pop(0) if self.ages else 1
+        read = None if age is None else (port_cycle.wall_s() - age) * 1000
+        return [
+            one,
+            {"index": 2, "reachable": self.reachable, "status": "a status", "read_from_ms": read, "ports": [now[0]]},
+        ], None
 
     async def welland_registry(self, live=False):
         assert live
@@ -170,6 +176,7 @@ async def test_a_pi_on_the_setup_port_needs_the_users_word_and_a_new_boot():
     beat = (row(), [at("one", "2026-12-12T02:01:00+00:00")])  # checked in just before it lost its power
     back = (row(), [at("two", "2026-12-12T02:02:00+00:00")])
     r = await cycle(Sites(before, beat, beat, back), override_reason="Tim is setting it up and asked")
+    assert not any("no live board" in s for s in r["steps"])
     assert r["checked_in"] and r["timeline"][-1].startswith("+20 s")
 
 
@@ -218,6 +225,30 @@ async def test_nothing_is_claimed_when_no_reading_worked_after_the_toggle():
     assert r["ok"] is False and "not known whether the port was cycled (gone)" in r["message"]
 
 
+@pytest.mark.parametrize("age", [61, 3 * 3600, -120, None])
+async def test_an_old_reading_marked_as_answering_is_refused(age):
+    """The site hands out its previous reading while it makes a new one."""
+    text = await refused(Sites((row(), []), ages=[age] * 10), override_reason="yes")
+    assert "so the port's state is not known" in text
+
+
+async def test_a_fresh_reading_is_waited_for():
+    sites = Sites((row(), []), ages=[3600, 3600, 2])
+    r = await cycle(sites, watch_s=10)
+    assert r["ok"] is True and len(sites.toggles) == 1
+
+
+async def test_the_time_of_the_last_good_reading_is_said():
+    class Dies(Sites):
+        async def welland_switches(self, live=False):
+            if len(self.reads) == 1:
+                raise SiteError("down")
+            return await super().welland_switches(live)
+
+    r = await cycle(Dies((row(), []), (row(), []), (row(), []), (row(), [])), watch_s=60)
+    assert "at +10 s, the last reading" in r["message"] and "5 readings of the site failed while watching" in r["steps"]
+
+
 async def test_unknown_switch_and_port():
     assert "the switches are 1, 2" in await refused(Sites((row(), [])), switch=3)
     assert "no port 99" in await refused(Sites((row(), [])), port=99)
@@ -256,11 +287,12 @@ async def test_failed_readings_while_watching_are_counted():
     assert r["checked_in"] and "2 readings of the site failed while watching" in r["steps"]
 
 
-def test_the_port_of_the_real_page_is_found():
+def test_the_port_of_the_real_page_is_found(monkeypatch):
     import json
     from pathlib import Path
 
     page = json.loads((Path(__file__).parent / "fixtures" / "welland_switches_full.json").read_text())["switches"]
+    monkeypatch.setattr(port_cycle, "wall_s", lambda: page[0]["read_from_ms"] / 1000)
     assert port_cycle.find_row(page, 1, 1)["poe_state"] == "searching"
     with pytest.raises(PortRefused, match="powers nothing"):
         port_cycle.check(port_cycle.find_row(page, 1, 1), [], 1, 1, None)
