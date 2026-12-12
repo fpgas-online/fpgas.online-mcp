@@ -327,11 +327,20 @@ async def test_ps1_port_sent_as_string(tmp_path):
 
 
 async def test_toggle_non_json_answer(tmp_path):
-    _, handler = toggle_site(None, httpx.Response(502, text="Bad Gateway"))
+    _, handler = toggle_site(None, httpx.Response(400, text="Bad Request"))
     http, c = await make(tmp_path, handler)
     result = await c.toggle("tinytapeout", "11", 2)
+    assert result.status == 400 and result.body == {"error": "Bad Request"}
     await http.aclose()
-    assert result.status == 502 and result.body == {"error": "Bad Gateway"}
+
+
+async def test_a_proxys_error_is_a_lost_answer(tmp_path):
+    """nginx gave up waiting: the switch may have been switched all the same."""
+    _, handler = toggle_site(None, httpx.Response(504, text="<html>Gateway Time-out</html>"))
+    http, c = await make(tmp_path, handler)
+    with pytest.raises(SiteError, match="HTTP 504, and not the site's usual JSON answer"):
+        await c.toggle("welland", "11", 2)
+    await http.aclose()
 
 
 async def test_toggle_network_error(tmp_path):

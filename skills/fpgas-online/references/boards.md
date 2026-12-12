@@ -37,16 +37,17 @@ the type for `Fomu`, `TT FPGA`, `TT chip`, `NeTV2`, `Acorn`, `PCIe card`.
 
 `condition` (four values):
 
-- `operational`: the machine is offered (checked in, FPGA check passed).
+- `operational`: the machine is offered (checking in, and its FPGA check passed in the boot it
+  is running now).
 - `checking`: it is checking in but its FPGA check has not finished this boot. Not offered;
   try again shortly.
 - `attention`: not offered and should be: its check failed or could not finish, or it has
-  just stopped checking in. Do not rely on it.
-- `missing`: has not checked in for a long time (powered off, unplugged, or moved).
+  stopped checking in less than 6 hours ago. Do not rely on it.
+- `missing`: has not checked in for more than 6 hours (powered off, unplugged, or moved).
   `last_seen` says when.
 
-`offered` is `true` only for machines the site invites you to use. Use only `offered: true`
-(in practice also `operational`). A board that is not offered may be in someone else's hands.
+`offered` is `true` only for machines the site invites you to use, which is exactly the
+`operational` ones. Use only those. A board that is not offered may be in someone else's hands.
 
 ### Pis welland does not offer
 
@@ -131,8 +132,8 @@ curl -sS -A fpgas-online-skill https://tinytapeout.fpgas.online/ |
 ```
 
 Prints slugs such as `/board/fpga-2/`, `/board/tt06/`, `/board/tt-223925d0950e70a7/`.
-Slugs are `fpga-N` (Tiny Tapeout FPGA board), `ttNN` and `ttgf` (chip variants),
-`kianv-*`, and `tt-<usb serial>` (a board addressed by its serial).
+Slugs are `fpga-N` (Tiny Tapeout FPGA board), a chip variant (`tt06`, `tt03p5`, `ttgf`),
+a KianV board by its chip variant (`kianv-tt05`, `kianv-ttgf0p1`), and `tt-<usb serial>` (a board addressed by its serial).
 
 Status of one board:
 

@@ -235,6 +235,8 @@ def fmt_switches(r: dict) -> str:
     if r.get("board"):
         on = f" on {r['host']}" if r.get("host") else ""
         lines.append(f"the port of {r['board']}{on}")
+    if r.get("warning"):
+        lines.append(f"warning: {r['warning']}")
     for s in r.get("switches", []):
         lines.append(
             f"switch {_cell(s.get('index'))}: {_cell(s.get('name'))} ({_cell(s.get('model'))}), "
@@ -261,7 +263,8 @@ def fmt_switches(r: dict) -> str:
             [
                 _cell(p.get("switch")),
                 _cell(p.get("port")),
-                ",".join(_cell(m) for m in p.get("machines") or []) or "-",
+                ",".join(_cell(m) for m in p.get("machines") or [])
+                or ("unregistered" if p.get("unregistered") else "-"),
                 "up" if p.get("link_up") else "down",
                 _cell(p.get("speed")),
                 _cell(p.get("poe_state")),
@@ -277,10 +280,24 @@ def fmt_switches(r: dict) -> str:
     headers = ["SWITCH", "PORT", "MACHINES", "LINK", "SPEED", "POE", "WATTS", "VLAN", "LLDP", "ERRORS", "NET"]
     lines.append(table(headers, rows))
     lines += why
+    for key, value in (r.get("detail") or {}).items():
+        if key != "machines" and value not in (None, "", []):  # False is an answer: shown
+            lines.append(f"  {key}: {', '.join(value) if isinstance(value, list) else value}")
+    for m in (r.get("detail") or {}).get("machines") or []:
+        lines.append(
+            f"  {_cell(m.get('host'))}: {_cell(m.get('label'))}, {_cell(m.get('condition'))}, "
+            f"last lease {_cell(m.get('lease_at'))}"
+        )
     lines.append(f"{len(rows)} of {r.get('total')} ports, from offset {r.get('offset')}; as of {r.get('as_of')}")
     if r.get("more"):
         lines.append(r["more"])
     return clean_text("\n".join(lines))  # a Pi's strings may carry terminal escapes
+
+
+def fmt_cycle_port(r: dict) -> str:
+    lines = [f"switch {r['switch']} port {r['port']}: {'ok' if r['ok'] else 'FAILED'}: {r['message']}"]
+    lines += [f"  {s}" for s in [*r.get("steps", []), *r.get("timeline", [])]]
+    return clean_text("\n".join(lines))
 
 
 # --- commands -------------------------------------------------------------------------------------
@@ -339,12 +356,18 @@ async def _broker_op(args: argparse.Namespace) -> tuple[Any, Any]:
                 if args.limit is not None:
                     kw["limit"] = args.limit
                 return await _call(c, "fleet_details", **kw), fmt_fleet
+            case "cycle-port":
+                kw = {"switch": args.switch, "port": args.port, "purpose": args.purpose}
+                for key in ("override_reason", "watch_s"):
+                    if getattr(args, key) is not None:
+                        kw[key] = getattr(args, key)
+                return await _call(c, "cycle_port", **kw), fmt_cycle_port
             case "switches":
-                kw = {"problems": args.problems, "offset": args.offset}
+                kw = {"problems": args.problems, "unregistered": args.unregistered, "offset": args.offset}
                 for key in ("switch", "port", "board", "limit"):
                     if getattr(args, key) is not None:
                         kw[key] = getattr(args, key)
-                return await _call(c, "switch_ports", **kw), fmt_switches
+                return _warn("switch_ports", kw, await _call(c, "switch_ports", **kw)), fmt_switches
     finally:
         await c.close()
     raise AssertionError(args.cmd)
@@ -436,8 +459,17 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--port", type=int, help="only this port number")
     sp.add_argument("--board", help="only the port of this board (a Tiny Tapeout board: its Pi's port)")
     sp.add_argument("--problems", action="store_true", help="only ports not as they should be, or with errors")
+    sp.add_argument(
+        "--unregistered", action="store_true", help="only ports with a link or PoE draw but no registered machine"
+    )
     sp.add_argument("--limit", type=int, help="at most this many ports")
     sp.add_argument("--offset", type=int, default=0, help="skip this many ports")
+    sp = add("cycle-port", "power-cycle a welland switch port that no live board holds, and watch it")
+    sp.add_argument("switch", type=int, help="the switch's number")
+    sp.add_argument("port", type=int)
+    sp.add_argument("--purpose", required=True, help="why; logged")
+    sp.add_argument("--override-reason", help="cycle although an unknown device may be working on it (ask the user)")
+    sp.add_argument("--watch-s", type=int, help="watch the port at most this long afterwards (10-600, default 180)")
     b = add("broker", "inspect or stop the broker")
     b.add_argument("action", choices=["status", "stop"])
     return p
@@ -450,7 +482,7 @@ def main(argv: list[str] | None = None) -> int:
             result, text, code = asyncio.run(_broker_cmd(args))
         else:
             result, fmt = asyncio.run(_broker_op(args))
-            text, code = fmt(result), 0
+            text, code = fmt(result), 1 if result.get("ok") is False else 0
     except (BrokerError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

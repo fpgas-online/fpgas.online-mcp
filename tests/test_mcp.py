@@ -20,11 +20,11 @@ import httpx
 import pytest
 from mcp import Client, StdioServerParameters
 from test_broker import env  # noqa: F401  (fixture)
-from test_sites import Site
+from test_sites import FIX, Site
 from tmpdir import TEST_TMP
 
 import fpgas_online_mcp
-from fpgas_online_mcp import client, guide, mcp_server, ops, paths
+from fpgas_online_mcp import client, guide, mcp_server, ops, paths, port_cycle
 from fpgas_online_mcp import ssh as ssh_mod
 from fpgas_online_mcp.broker import SOCK_NAME, Broker, serve
 from fpgas_online_mcp.cache import Cache
@@ -45,6 +45,7 @@ TOOLS = {
     "connect",
     "run",
     "power_cycle",
+    "cycle_port",
     "fleet_details",
     "switch_ports",
 }
@@ -188,11 +189,12 @@ async def test_tool_list_and_annotations(stack):
     a = {n: t.annotations for n, t in tools.items()}
     for name in ("guide", "list_boards", "board_status", "fleet_details", "switch_ports"):
         assert a[name].read_only_hint is True and a[name].idempotent_hint is True
-    for name in ("claim_board", "release_board", "connect", "run", "power_cycle"):
+    for name in ("claim_board", "release_board", "connect", "run", "power_cycle", "cycle_port"):
         assert a[name].read_only_hint is False
     for name in ("claim_board", "release_board", "connect", "run"):
         assert a[name].destructive_hint is False
     assert a["power_cycle"].destructive_hint is True and a["power_cycle"].idempotent_hint is False
+    assert a["cycle_port"].destructive_hint is True and a["cycle_port"].idempotent_hint is False
     assert a["run"].open_world_hint is True
     assert a["guide"].open_world_hint is False
     # durations are stated where they are long
@@ -204,6 +206,74 @@ async def test_tool_list_and_annotations(stack):
     schema = tools["claim_board"].input_schema
     assert set(schema["required"]) == {"board", "purpose"}
     assert schema["properties"]["minutes"]["default"] == 30 and schema["properties"]["minutes"]["maximum"] == 240
+
+
+async def test_cycle_port(stack, monkeypatch):
+    """Through the broker, against the fixtures: what is refused, what is asked for, what is sent."""
+    read_ms = min(s["read_from_ms"] for s in json.loads((FIX / "welland_switches_full.json").read_text())["switches"])
+    monkeypatch.setattr(port_cycle, "wall_s", lambda: read_ms / 1000 + 1)
+    toggle = ("welland.fpgas.online", "/snmp/toggle")
+    async with stack.session() as c:
+        live = err(await call(c, "cycle_port", switch=1, port=2, purpose="t", override_reason="yes"))
+        assert WELLAND in live and "power_cycle" in live
+        assert "powers nothing" in err(await call(c, "cycle_port", switch=1, port=1, purpose="t"))
+        assert "purpose is required" in err(await call(c, "cycle_port", switch=1, port=1, purpose=" "))
+        assert stack.site.count(toggle[1]) == 0
+        stack.site.override[toggle] = httpx.Response(429, json={"error": "wait"}, headers={"Retry-After": "7"})
+        held = err(await call(c, "cycle_port", switch=1, port=1, purpose="t", override_reason="the user said so"))
+        assert "in 7 seconds" in held
+        assert stack.site.count(toggle[1]) == 1
+        assert json.loads(stack.site.requests[-1].content) == {"port": "1", "switch": 1}
+
+
+class FakeCycle:
+    """In place of port_cycle.cycle_port: holds the call open and keeps its should_stop."""
+
+    def __init__(self):
+        self.started, self.gate, self.should_stop = asyncio.Event(), asyncio.Event(), None
+
+    async def __call__(self, switch, port, sites, override, watch_s, *, should_stop):
+        self.should_stop = should_stop
+        self.started.set()
+        await self.gate.wait()
+        return {"switch": switch, "port": port, "ok": True, "message": "done"}
+
+
+async def test_cycle_port_stops_for_a_claim_taken_during_the_check(stack):
+    stack.state.cycle_port = cycle = FakeCycle()
+    async with stack.session("other@host") as other, stack.session() as c:
+        t = asyncio.create_task(call(c, "cycle_port", switch=2, port=11, purpose="t"))
+        await asyncio.wait_for(cycle.started.wait(), 5)
+        assert cycle.should_stop() is None
+        # a second call for the same port is refused while the first one watches it, another port is not
+        assert "another call" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
+        ok(await call(other, "claim_board", board=TT_CHIP, purpose="theirs"))  # the board's Pi is on 2/11
+        assert "claimed by other@host" in cycle.should_stop()
+        cycle.gate.set()
+        ok(await t)
+        assert "claimed by" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
+    assert stack.state.ports_cycling == set()
+
+
+async def test_cycle_port_stops_when_the_caller_hangs_up(stack):
+    stack.state.cycle_port = cycle = FakeCycle()
+    c = await client.connect("me:1@host", spawn=False)
+    t = asyncio.create_task(c.call("cycle_port", switch=2, port=14, purpose="t"))
+    await asyncio.wait_for(cycle.started.wait(), 5)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    await asyncio.sleep(0.1)
+    assert cycle.should_stop() == "the caller hung up"
+    cycle.gate.set()
+
+
+async def test_cycle_port_refuses_the_port_of_a_claimed_board(stack):
+    async with stack.session("other@host") as other, stack.session() as c:
+        ok(await call(other, "claim_board", board=WELLAND, purpose="theirs"))
+        text = err(await call(c, "cycle_port", switch=1, port=2, purpose="t"))
+        assert "claimed by other@host" in text and "theirs" in text
+        assert stack.site.count("/management/switches.json") == 0  # before anything is read
 
 
 def test_holder_label(monkeypatch, tmp_path):
@@ -956,6 +1026,8 @@ async def test_switch_ports(stack):
         assert {(r[0], r[1]) for r in problems["ports"]} == {(1, 11), (1, 14), (2, 2), (2, 42)}
         one = ok(await call(c, "switch_ports", switch=1, port=2), 8192)
         assert [(r[0], r[1], r[2]) for r in one["ports"]] == [(1, 2, ["pi-sw1-p2"])]
+        assert one["detail"]["macs"] == ["B8:27:EB:47:9F:D1"]
+        assert ok(await call(c, "switch_ports", unregistered=True), 8192)["ports"] == []
         mine = ok(await call(c, "switch_ports", board=TT_CHIP), 8192)
         assert mine["board"] == TT_CHIP and mine["host"] == TT_PI
         assert [(r[0], r[1]) for r in mine["ports"]] == [(2, 11)]

@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
-from . import fleet, guide, inuse, power
+from . import fleet, guide, inuse, port_cycle, power
 from .boards import (
     Board,
     BoardId,
@@ -103,6 +103,8 @@ class State:
     ssh: SshManager
     inuse_check: Callable = inuse.check
     power_cycle: Callable = power.power_cycle
+    cycle_port: Callable = port_cycle.cycle_port
+    ports_cycling: set[tuple[int, int]] = field(default_factory=set)  # (switch, port) of running cycle_port calls
     conn_claims: dict[Conn, set[str]] = field(default_factory=dict)
     holder_conns: dict[str, set[Conn]] = field(default_factory=dict)
 
@@ -804,6 +806,45 @@ async def op_power_cycle(state: State, args: dict, conn: Conn) -> dict:
     }
 
 
+async def op_cycle_port(state: State, args: dict, conn: Conn) -> dict:
+    """Cycle a welland switch port that no live board holds (port_cycle.py). No claim: there is no board."""
+    if args.get("switch") is None or args.get("port") is None:
+        raise BrokerError("bad_request", "switch and port are required (switch_ports lists them)")
+    switch = _int(args, "switch", None, 1, 1000)
+    port = _int(args, "port", None, 1, 1000)
+    purpose = _str(args, "purpose", required=True)
+    override = _str(args, "override_reason")
+    watch_s = _int(args, "watch_s", port_cycle.DEFAULT_WATCH_S, 10, port_cycle.MAX_WATCH_S)
+    host = f"welland:{port_cycle.host_name(switch, port)}"
+
+    def should_stop() -> str | None:
+        if conn.closed():
+            return "the caller hung up"
+        claim = next((c for c in state.claims.all() if c.key == host), None)
+        return None if claim is None else f"{claim.board} is on it and is {ClaimConflict(claim)}"
+
+    if (why := should_stop()) is not None:
+        raise BrokerError("claimed", f"not cycling switch {switch} port {port}: {why}; ask the user")
+    if (switch, port) in state.ports_cycling:
+        raise BrokerError(
+            "busy", f"switch {switch} port {port} is being cycled and watched by another call; wait for it"
+        )
+    log.info("cycle_port switch %s port %s by %s: %s (override: %s)", switch, port, conn.holder, purpose, override)
+    state.ports_cycling.add((switch, port))
+    try:
+        result = await state.cycle_port(switch, port, state.sites, override, watch_s, should_stop=should_stop)
+    except port_cycle.PortRefused as e:
+        raise BrokerError("port_refused", str(e)) from e
+    except SiteError as e:
+        raise BrokerError(
+            "site_unavailable", f"nothing was sent to the switch: {e}; the port's state must be read first"
+        ) from e
+    finally:
+        state.ports_cycling.discard((switch, port))
+    log.info("cycle_port switch %s port %s: %s", switch, port, result["message"])
+    return {**result, "as_of": _now()}
+
+
 async def op_guide(state: State, args: dict, conn: Conn) -> dict:
     try:
         return {"text": guide.text(_str(args, "topic"))}
@@ -960,6 +1001,7 @@ async def op_switch_ports(state: State, args: dict, conn: Conn) -> dict:
             port=port,
             board=target,
             problems=args.get("problems") is True,
+            unregistered=args.get("unregistered") is True,
             offset=offset,
             limit=limit,
             head=head,
@@ -976,6 +1018,7 @@ OPS = {
     "connect": op_connect,
     "run": op_run,
     "power_cycle": op_power_cycle,
+    "cycle_port": op_cycle_port,
     "guide": op_guide,
     "claims": op_claims,
     "fleet_details": op_fleet_details,
