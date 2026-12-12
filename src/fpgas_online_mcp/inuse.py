@@ -57,12 +57,12 @@ _VERDICT = re.compile(r"^verdict: (idle|in use|unknown.*)$")
 #   tmux unexpected     -> "tmux: unexpected: <text>"
 #   who line unparsed   -> "  pts/N <host> idle >= ? s"
 #   own login not found -> "  could not find your own login in the process list"
-#   `ss ... | awk ... || unknown=1` -> prints nothing (and only fires when awk itself fails, since
-#     a pipeline's status is awk's). This one cannot be detected from the output; a missing `ss`
-#     is covered by the missing-tool line. Truncated output is handled separately (never idle).
+#   a command failed    -> "could not check: <what>"
+# Truncated output is handled separately (never idle).
 _UNKNOWN_MARKERS = (
     re.compile(r"^missing tool on host: "),
     re.compile(r"^tmux: unexpected: "),
+    re.compile(r"^could not check: "),
     re.compile(r"^\s+pts/\S+ \S+ idle >= \? s$"),
     re.compile(r"^\s+could not find your own login"),
 )
