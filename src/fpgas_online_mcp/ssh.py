@@ -119,6 +119,24 @@ def _write_private(path: Path, content: str, mode: int) -> None:
         raise
 
 
+class _Bounded:
+    """The first HEAD and the last TAIL bytes of a stream, there also when the reading is stopped early."""
+
+    def __init__(self) -> None:
+        self.head, self.tail, self.total = bytearray(), bytearray(), 0
+
+    async def read(self, stream) -> None:
+        while chunk := await stream.read(65536):
+            self.total += len(chunk)
+            room = HEAD - len(self.head)
+            if room > 0:
+                self.head += chunk[:room]
+                chunk = chunk[room:]
+            self.tail += chunk
+            if len(self.tail) > 2 * TAIL:
+                del self.tail[:-TAIL]
+
+
 class SshManager:
     def __init__(
         self,
@@ -206,9 +224,11 @@ class SshManager:
             os.killpg(proc.pid, signal.SIGKILL)
 
     async def _supervise(self, args, timeout, *, env=None, stdout, reader=None):
-        """Spawn in its own session, wait at most `timeout`, kill the group on timeout.
+        """Spawn in its own session, wait at most `timeout`, kill the group on timeout or cancellation.
 
-        Returns (returncode or None, timed_out, reader result). Every wait after the kill is bounded.
+        `reader`, a coroutine function, gets the process's stdout. It keeps what it read itself: a process
+        that outlives the group's leader can hold the pipe open, and then the reader is stopped before
+        the end of the stream. Returns (returncode or None, timed_out). Every wait after the kill is bounded.
         """
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -221,26 +241,29 @@ class SshManager:
         task = asyncio.ensure_future(reader(proc.stdout)) if reader else None
         timed_out = False
         try:
-            await asyncio.wait_for(proc.wait(), timeout)
-        except TimeoutError:
-            timed_out = True
-            self._kill(proc)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(proc.wait(), GRACE_S)
-        result = None
-        if task:
             try:
-                result = await asyncio.wait_for(task, GRACE_S)
+                await asyncio.wait_for(proc.wait(), timeout)
             except TimeoutError:
-                pass
-        return (None if timed_out else proc.returncode), timed_out, result
+                timed_out = True
+                self._kill(proc)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), GRACE_S)
+            if task:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(task, GRACE_S)
+        except asyncio.CancelledError:
+            self._kill(proc)
+            if task:
+                task.cancel()
+            raise
+        return (None if timed_out else proc.returncode), timed_out
 
     async def _exec(self, args: list[str], timeout: float, env: dict[str, str] | None = None) -> tuple[int | None, str]:
         """Run a short ssh command, output to a private temp file (a daemonised master could hold a pipe open)."""
         fd, name = tempfile.mkstemp(dir=self._runtime_dir, prefix=".out-")
         try:
             try:
-                code, timed_out, _ = await self._supervise(args, timeout, env=env, stdout=fd)
+                code, timed_out = await self._supervise(args, timeout, env=env, stdout=fd)
             finally:
                 os.close(fd)
             out = Path(name).read_text(errors="replace")
@@ -250,22 +273,6 @@ class SshManager:
         if timed_out:
             out += f"\n(timed out after {timeout:g} s)"
         return (-1 if timed_out else code), out
-
-    @staticmethod
-    async def _read_bounded(stream) -> tuple[bytes, bytes, int]:
-        """Read to EOF keeping only the first HEAD and last TAIL bytes; returns (head, tail, total)."""
-        head, tail, total = bytearray(), bytearray(), 0
-        while chunk := await stream.read(65536):
-            total += len(chunk)
-            room = HEAD - len(head)
-            if room > 0:
-                head += chunk[:room]
-                chunk = chunk[room:]
-            tail += chunk
-            if len(tail) > 2 * TAIL:
-                del tail[:-TAIL]
-        del tail[:-TAIL]
-        return bytes(head), bytes(tail), total
 
     def _base(self) -> list[str]:
         return [self._ssh, "-F", str(self.config_path)]
@@ -372,11 +379,9 @@ class SshManager:
         ]
         loop = asyncio.get_running_loop()
         started = loop.time()
-        code, timed_out, data = await self._supervise(
-            args, timeout_s + RUN_SLACK_S, stdout=subprocess.PIPE, reader=self._read_bounded
-        )
+        kept = _Bounded()
+        code, timed_out = await self._supervise(args, timeout_s + RUN_SLACK_S, stdout=subprocess.PIPE, reader=kept.read)
         # 124/137 count as the remote timeout only once the time is up (a command may exit 124 itself).
         remote_stopped = code in REMOTE_TIMEOUT_EXITS and loop.time() - started >= timeout_s - 0.1
-        head, tail, total = data or (b"", b"", 0)
-        output, truncated = clean_output(head, tail, total)
+        output, truncated = clean_output(bytes(kept.head), bytes(kept.tail[-TAIL:]), kept.total)
         return RunResult(code, output, truncated, timed_out or remote_stopped, remote_stopped)

@@ -390,6 +390,28 @@ async def test_board_status(stack):
 # --- claims --------------------------------------------------------------------------------------
 
 
+async def test_a_refusal_with_endless_signals_keeps_its_advice(stack):
+    stack.inuse.verdict = Verdict("in use", [f"board says: job {i} é" for i in range(2000)], "x")
+    async with stack.session() as c:
+        text = err(await call(c, "claim_board", board=WELLAND, purpose="blink"))
+        assert "job 0 " in text and "(cut)</board-output>" in text and "only if the user says it is fine" in text
+
+
+async def test_a_claim_made_while_dead_ones_are_looked_up_is_kept():
+    """The broker's list was made before the new claim."""
+
+    async def call(op, **args):
+        assert op == "claims"
+        fe.claim_ids.append("c-new")
+        return {"claims": [{"claim_id": "c-live"}]}
+
+    fe = mcp_server.Frontend("me", connect=None)
+    fe.call = call
+    fe.claim_ids = ["c-dead", "c-live"]
+    await fe._prune()
+    assert fe.claim_ids == ["c-live", "c-new"]
+
+
 async def test_claim_refused_when_in_use_then_override(stack):
     stack.inuse.verdict = Verdict("in use", ["board says: tmux client /dev/pts/1 pi idle 3 s"], "x")
     async with stack.session() as c:

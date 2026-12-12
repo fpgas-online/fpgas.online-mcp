@@ -228,6 +228,30 @@ async def test_run_timeout_kills(env):
         pytest.fail("remote sleep survived the timeout")
 
 
+async def test_output_is_kept_when_a_left_over_process_holds_the_pipe(env, monkeypatch):
+    mgr, sites, cfg, log = env
+    monkeypatch.setattr(ssh_mod, "GRACE_S", 0.5)
+    pidfile = cfg.parent / "left.pid"
+    r = await mgr.run(BOARD, f"echo kept; setsid sleep 20 & echo $! > {pidfile}; exit 3", 10)
+    os.kill(int(pidfile.read_text()), signal.SIGKILL)
+    assert (r.output, r.exit_status, r.timed_out) == ("kept\n", 3, False)
+
+
+async def test_a_cancelled_run_leaves_no_process(env):
+    mgr, sites, cfg, log = env
+    pidfile = cfg.parent / "run.pid"
+    t = asyncio.create_task(mgr.run(BOARD, f"echo $$ > {pidfile}; exec sleep 30", 30))
+    async with asyncio.timeout(5):
+        while not (pidfile.exists() and pidfile.read_text().strip()):
+            await asyncio.sleep(0.02)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    async with asyncio.timeout(5):
+        while os.path.exists(f"/proc/{int(pidfile.read_text())}"):
+            await asyncio.sleep(0.05)
+
+
 async def test_run_wraps_command_in_remote_timeout(env):
     mgr, sites, cfg, log = env
     r = await mgr.run(BOARD, "echo 'it''s'; exit 124", 7)  # a command's own 124 is not a timeout
