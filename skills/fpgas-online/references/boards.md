@@ -131,8 +131,9 @@ curl -sS -A fpgas-online-skill https://tinytapeout.fpgas.online/ |
   grep -o '/board/[^/"]*/' | sort -u
 ```
 
-Prints slugs such as `/board/fpga-2/`, `/board/tt06/`, `/board/tt-223925d0950e70a7/`.
-Slugs are `fpga-N` (Tiny Tapeout FPGA board), a chip (`tt05`, `ttgf0p2`: the chip's page, which names the boards here that carry it),
+Prints slugs such as `/board/fpga-2/`, `/board/tt05/`, `/board/tt-223925d0950e70a7/`.
+Slugs are `fpga-N` (Tiny Tapeout FPGA board), a chip (`tt05`, `ttgf0p2`: the chip's page, which names the boards here that carry it;
+the home page links it only while no board here carries the chip, but it answers all the same),
 a KianV board by its chip variant (`kianv-tt05`, `kianv-ttgf0p1`), and `tt-<usb serial>` (a board addressed by its serial).
 
 Status of one board:

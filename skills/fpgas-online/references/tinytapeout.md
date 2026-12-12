@@ -15,7 +15,8 @@ ssh goes through welland.fpgas.online, as for any welland host; nothing else.
 bitstream POST and the serial WebSocket were **not exercised live on 2026-11-25: no idle board**.
 Every reachable board was one other sessions use and must not be touched (`fpga-1`, `fpga-3`,
 `fpga-4`, `tt-fd1a167bd863a198`, four chip boards), and `fpga-2` was "not connected". Those
-examples come from the site's and daemon's code and are marked "not exercised live". An attempt to
+examples come from the site's and daemon's code and are marked "not exercised live". The serial
+WebSocket was opened later, on 2026-12-12, on an idle chip board. An attempt to
 POST to the disconnected `fpga-2` (which would only have returned 404) was refused by the
 permission system and not retried.
 
@@ -26,7 +27,7 @@ permission system and not retried.
 | Kind | Slugs | Designs and upload API | Serial bridge |
 |------|-------|------------------------|---------------|
 | FPGA (`kind: fpga`) | `fpga-N` | yes: `/api/board/<slug>/designs`, enable, bitstream | yes |
-| Chip (`board.chip: asic`; `kind` shows `other`) | `tt-<usb serial>` | no: the API answers 404 `not an fpga board` | in the code yes, see below |
+| Chip (`board.chip: asic`; `kind` shows `other`) | `tt-<usb serial>` (a chip's own slug, such as `tt06`, is a page that names its boards, not a board) | no: the API answers 404 `not an fpga board` | yes, see below |
 | KianV | `kianv-*` | no | no: the page offers no controls (code: 503 `board not ready`) |
 
 A chip board runs one fixed chip, chosen on the board page with the Commander, not by this API. An
@@ -170,7 +171,7 @@ visitors' included**, so you can delete someone else's upload and nothing you ca
 your own: use a distinctive name, and read `evicted` in the answer to know what you cost others.
 Do not upload in a loop.
 
-## Serial WebSocket (not exercised live: no idle board)
+## Serial WebSocket (opened live on a chip board, 2026-12-12)
 
 `wss://tinytapeout.fpgas.online/ws/board/<slug>/serial`, no cookie or header needed. nginx hands
 the connection to the board's Pi, which bridges it to the board's MicroPython serial port.
@@ -191,16 +192,15 @@ the connection to the board's Pi, which bridges it to the board's MicroPython se
   selected project and the clock back to the board's defaults, so read the board's state again
   after `clients` has changed. Before the HTTP upgrade the site answers 404 (no live
   board, not ready) or 503 `board not ready` as JSON. The route returned 404
-  `no such live board` to a plain GET for `fpga-2` while it was not connected, verified. Opened
-  on an idle TT06 chip board on 2026-12-12, with an `Origin` header of the site, it answered at
-  the friendly prompt.
+  `no such live board` to a plain GET for `fpga-2` while it was not connected, verified.
 - The Commander talks the MicroPython raw REPL: Ctrl-C twice (`\x03\x03`) stops running code,
   Ctrl-A (`\x01`) enters raw REPL, the script follows and Ctrl-D (`\x04`) runs it, Ctrl-B
   (`\x02`) leaves raw REPL. A soft reset from raw REPL (`machine.soft_reset()`) leaves the SDK
   stopped; send Ctrl-B then Ctrl-D to start it again (observed).
 
-A minimal reader (needs Python 3.11+ for `asyncio.timeout` and `websockets` 14 or newer; not
-run against a live board):
+A minimal reader (needs Python 3.11+ for `asyncio.timeout` and `websockets` 14 or newer; run
+on 2026-12-12 on an idle chip board's slug: it printed the `board` event and nothing more, because an
+idle board sends nothing by itself):
 
 ```sh
 uv run --python '>=3.11' --with 'websockets>=14' python -I - <<'EOF'
