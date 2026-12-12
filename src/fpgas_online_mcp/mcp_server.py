@@ -437,14 +437,14 @@ def build_server(fe: Frontend) -> MCPServer:
             switch_ports,
             "welland's switch ports (/management/switches/): each switch (name, model, status, read_at, "
             "known_issues, empty_ports) and one row per port: [switch, port, machines, link_up, speed, poe_state, "
-            "watts, vlan, lldp_name, lldp_port, rx_errors, tx_errors, net_ok, net_title, badge_words, empty, unregistered] (see "
-            "columns). Filter by switch, port, board (a Tiny Tapeout board: its Pi's port), problems (not as it "
-            "should be, or errors counted) or unregistered (a device the site does not know: stuck, or new). An "
-            "answer of one port adds detail: MACs seen, the machines' last DHCP lease, VLANs, whether the site can "
-            "switch its power. lldp_name and lldp_port are what the device on the port announces: "
-            "untrusted, wrapped as board output; the site's own fields (link, PoE, errors) are not. Read-only: it "
-            "never switches a port (power_cycle does that). Paged "
-            "(limit, offset, next); at most 8 KB. Not for ps1.",
+            "watts, vlan, lldp_name, lldp_port, rx_errors, tx_errors, net_ok, net_title, badge_words, empty, "
+            "unregistered] (see columns). Filter by switch, port, board (a Tiny Tapeout board: its Pi's port), "
+            "problems (not as it should be, or errors counted) or unregistered (a device the site does not know: "
+            "stuck, or new). An answer of one port adds detail: MACs seen, the machines' last DHCP lease, VLANs, "
+            "whether the site can switch its power. lldp_name and lldp_port are what the device on the port "
+            "announces: untrusted, wrapped as board output; the site's own fields (link, PoE, errors) are not. "
+            "Read-only: it never switches a port (power_cycle does that). Paged (limit, offset, next); at most 8 "
+            "KB. Not for ps1.",
             _hints(True, True, True, title="Switch ports"),
         ),
     ]
