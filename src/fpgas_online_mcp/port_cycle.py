@@ -70,7 +70,8 @@ def find_row(switches: list[dict], switch: int, port: int) -> dict:
     if age is None or abs(age) > MAX_AGE_S:
         how_old = "has no time" if age is None else f"is {age:.0f} s old by this machine's clock"
         raise OldReading(
-            f"the site's reading of switch {switch} {how_old}, so the port's state is not known; try again in a minute"
+            f"the site's reading of switch {switch} {how_old}, so the port's state is not known; check this "
+            "machine's clock, and try again in a minute"
         )
     row = next((r for r in chosen.get("ports") or [] if isinstance(r, dict) and r.get("port") == port), None)
     if row is None:

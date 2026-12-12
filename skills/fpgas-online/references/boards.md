@@ -39,7 +39,7 @@ the type for `Fomu`, `TT FPGA`, `TT chip`, `NeTV2`, `Acorn`, `PCIe card`.
 
 - `operational`: the machine is offered (checking in, and its FPGA check passed in the boot it
   is running now).
-- `unknown`: it is checking in but its FPGA check has not finished this boot. Not offered;
+- `checking`: it is checking in but its FPGA check has not finished this boot. Not offered;
   try again shortly.
 - `attention`: not offered and should be: its check failed or could not finish, or it has
   stopped checking in less than 6 hours ago. Do not rely on it.
