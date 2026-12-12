@@ -51,9 +51,10 @@ set -- $SSH_CONNECTION; me_ip=$1; me_port=$2
 printf 'you: %s port %s\n' "$me_ip" "$me_port"
 
 echo "other ssh connections (address:port):"
-ss -tnH state established '( sport = :22 )' | awk -v ip="$me_ip" -v port="$me_port" '
-  { p=$4; sub(/^\[/,"",p); sub(/\]:/,":",p); want=ip ":" port
-    if (substr(p, length(p)-length(want)+1) != want) print "  " p }' || unknown=1
+conns=$(ss -tnH state established '( sport = :22 )') || unknown=1
+printf '%s\n' "$conns" | awk -v ip="$me_ip" -v port="$me_port" '
+  NF { p=$4; sub(/^\[/,"",p); sub(/\]:/,":",p); want=ip ":" port
+    if (substr(p, length(p)-length(want)+1) != want) print "  " p }'
 
 t=$(tmux list-clients -F '#{client_activity} #{client_tty} #{session_name}' 2>&1) || {
   case "$t" in
@@ -208,7 +209,7 @@ windows ran a `bash` script sleeping in `sleep 120`, a `sleep 120 &` typed at a 
 prompt, an idle shell and `tail` (a private test server on `pi-sw1-p2`) listed the first two
 only, with `active: a program running in a tmux window` (measured before the 5-minute rule:
 now they count only while their session had a key press in the last 5 minutes). The old
-`sftp-server` sessions of the gateway are not listed (they were, before the 15-minute
+`sftp-server` sessions of the gateway are not listed (they were, before the 5-minute
 exception).
 
 Another agent running `ssh host 'sleep 60'` (a separate non-interactive connection, no
