@@ -412,6 +412,14 @@ async def test_a_broker_that_dies_while_starting_is_reported_at_once(env, monkey
     assert "fpgas_online_mcp.none" in (paths.state_dir() / "broker.log").read_text()
 
 
+def test_a_zombie_is_not_running():
+    p = subprocess.Popen(["true"])
+    os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)  # it has exited, and stays a zombie until p.wait()
+    assert client._running(p.pid) is False
+    p.wait()
+    assert client._running(os.getpid()) is True
+
+
 async def test_a_slow_broker_is_waited_for(env, monkeypatch):
     code = "import runpy, time; time.sleep(6); runpy.run_module('fpgas_online_mcp.broker', run_name='__main__')"
     slow = client._DETACH.replace("'-m', 'fpgas_online_mcp.broker'", f"'-c', {code!r}")

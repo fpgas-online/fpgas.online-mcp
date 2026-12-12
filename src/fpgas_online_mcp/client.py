@@ -137,15 +137,23 @@ def _spawn() -> int:
             )
     except subprocess.CalledProcessError as e:
         raise BrokerError("start_failed", f"could not start the broker (exit {e.returncode}); see {log_path}") from e
-    return int(started.stdout)
+    try:
+        return int(started.stdout.split()[-1])  # the last word: the interpreter's start-up may print too
+    except (IndexError, ValueError) as e:
+        raise BrokerError("start_failed", f"the broker's start gave no process id; see {log_path}") from e
 
 
 def _running(pid: int) -> bool:
+    """Whether the process runs. A zombie does not: in a container nobody may collect a dead broker."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:  # gone since, or a system without /proc, where the signal is all there is
+        return not Path("/proc/self/stat").exists()
+    return stat.rpartition(")")[2].split()[0] != "Z"
 
 
 async def _start(holder: str) -> BrokerClient:
