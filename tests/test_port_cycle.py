@@ -173,6 +173,23 @@ async def test_records_that_are_not_as_expected_are_left_out(odd):
     assert (await watched(odd))["boot"] == {}
 
 
+async def test_an_old_lease_hidden_while_the_port_had_no_power_is_not_new():
+    """The site says `leased_at` only while an unregistered port has a link or draws power: not right after the cut."""
+    cut = boot(at(1), "kernel8.img", True)
+    r = await cycle(Sites(*((row(boot=b), []) for b in (OLD, cut, OLD))), watch_s=30)
+    assert r["boot"] == {} and "no DHCP lease and no netboot file is on record since the cycle" in r["message"]
+    r = await cycle(Sites(*((row(boot=b), []) for b in (OLD, cut, OLD | {"leased_at": at(10)}))), watch_s=30)
+    assert r["boot"] == {"leased_at": at(10)}
+
+
+async def test_a_lease_of_unknown_age_is_not_called_new():
+    r = await cycle(
+        Sites((row(boot=None), []), (row(boot=None), []), (row(boot=boot(leased_at=at(0))), [])), watch_s=30
+    )
+    assert r["boot"] == {} and r["timeline"] == []
+    assert f"whether the last DHCP lease ({at(0)}) is from before it is not known" in r["message"]
+
+
 def test_only_true_is_a_kernel_sent():
     records = port_cycle.boot_records({"boot": boot(at(1), "config.txt", "false")})
     assert records["kernel_sent"] is False
