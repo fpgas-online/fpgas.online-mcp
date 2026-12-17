@@ -25,13 +25,15 @@ board you are about to disturb.
 
 A person using the web terminal on a board page is a WebSSH session: an ssh login as `pi`
 with a terminal. At both sites the login files (`~/.bash_profile` at welland, `~/.zprofile` at
-ps1) put every interactive login into one shared tmux session (sessions named `default-N`), so
-a human shows up as an ssh terminal plus a **tmux client**, and their shell runs under the
+ps1) put every interactive login into the shared tmux session `default` (through a session of its
+own named `default-N`), so a human shows up as an ssh terminal plus a **tmux client**, and their shell runs under the
 tmux server. An open web terminal reads `idle` after 5 minutes without a key press.
 
-At welland a login from a terminal program the Pi does not know (kitty, foot, wezterm, ghostty)
-gets a plain bash outside the session, a direct child of `sshd: pi@pts/N`. `commands running for
-other logins` lists that shell for as long as the login lasts, so it always reads `in use`.
+A login from a terminal program the Pi has no description of (at welland on 17 Dec 2026: kitty,
+foot, wezterm, ghostty), or with `TERM=dumb`, gets a plain bash outside the session, a direct child
+of `sshd: pi@pts/N`. So does a person who logged in with `ssh -t pi@<board> plain`. `commands
+running for other logins` lists that shell for as long as the login lasts, so it always reads
+`in use`.
 
 Your own non-interactive `ssh host cmd` runs without a terminal and never makes a tmux client. Never
 use `ssh -t`/`-tt`, never `exit` a shared window, never run `tmux kill-server` or
