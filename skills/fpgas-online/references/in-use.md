@@ -24,15 +24,16 @@ board you are about to disturb.
 ## welland and ps1 (ssh hosts)
 
 A person using the web terminal on a board page is a WebSSH session: an ssh login as `pi`
-with a terminal. What that looks like differs per site (checked 2026-11-25):
+with a terminal. At both sites the login files (`~/.bash_profile` at welland, `~/.zprofile` at
+ps1) put every interactive login into the shared tmux session `default` (through a session of its
+own named `default-N`), so a human shows up as an ssh terminal plus a **tmux client**, and their shell runs under the
+tmux server. An open web terminal reads `idle` after 5 minutes without a key press.
 
-- ps1 (`pi21`): login shell zsh, and `~/.zprofile` puts every interactive login into one
-  shared tmux session (windows named `default-N`), so a human shows up as an ssh terminal
-  plus a **tmux client**, and their shell runs under the tmux server.
-- welland (`pi-sw1-p2`): login shell bash, no `~/.zprofile` and no tmux in the dotfiles, so a
-  human is a plain bash login, a direct child of `sshd: pi@pts/N`. `commands running for
-  other logins` lists that shell for as long as the terminal is open, so an open welland web
-  terminal always reads `in use`.
+A login from a terminal program the Pi has no description of (at welland on 17 Dec 2026: kitty,
+foot, wezterm, ghostty), or with `TERM=dumb`, gets a plain bash outside the session, a direct child
+of `sshd: pi@pts/N`. So does a person who logged in with `ssh -t pi@<board> plain`. `commands
+running for other logins` lists that shell for as long as the login lasts, so it always reads
+`in use`.
 
 Your own non-interactive `ssh host cmd` runs without a terminal and never makes a tmux client. Never
 use `ssh -t`/`-tt`, never `exit` a shared window, never run `tmux kill-server` or
@@ -72,10 +73,12 @@ tmin=$(printf '%s\n' "$t" | awk -v now="$now" 'NF { i=($1 ~ /^[0-9]+$/ && $1 > 0
   cannot "tmux clients (awk failed)"
 # a job left running in a tmux window (a build started in the web terminal) has no sshd parent:
 # a window is busy when its process has a child (a command, a script, a `job &`) or is itself not
-# a shell or the help window's tail. It counts while its session had a key press in the last
-# $win s (#{session_activity}: key presses and attaching move it, output does not), or when
-# tmux gives no such time; otherwise it is listed as idle with the minutes since the last key press
-pp=$(tmux list-panes -a -F '#{pane_pid} #{session_activity} #{pane_current_command}' 2>&1) || {
+# a shell or the help window's tail. A pane that has ended (kept by remain-on-exit, as the help
+# window is since setup-pi 0.0.post126) runs nothing and gives an empty line. A window counts while
+# its session had a key press in the last $win s (#{session_activity}: key presses and attaching
+# move it, output does not), or when tmux gives no such time; otherwise it is listed as idle with
+# the minutes since the last key press
+pp=$(tmux list-panes -a -F '#{?pane_dead,,#{pane_pid} #{session_activity} #{pane_current_command}}' 2>&1) || {
   case "$pp" in
     *"no server running"*|*"error connecting"*"(No such file or directory)"*) ;;
     *) cannot "tmux windows ($pp)" ;;
@@ -312,22 +315,21 @@ count, not the connection list.
   exactly that address and port. It does not cover a second ssh process of yours that is
   not the master (a separate `ssh -tt` of yours is a different port and counts as another
   user, correctly, if you keep it open).
-- **One shared shell on ps1.** There all interactive logins share one tmux window and one
-  shell, so a person on the web terminal sees what an agent types there and the reverse.
-  Typing `exit` there ended that window for everyone in testing (the tmux server went away,
-  closing every attached terminal). On welland `pi-sw1-p2` each login is its own bash. Use
-  non-interactive `ssh host cmd` for your own work.
+- **One shared session.** Every interactive login gets its own window in the shared tmux
+  session `default`, and every login sees and can type in every window, so a person on the
+  web terminal sees what an agent types there and the reverse. `exit` closes only that
+  window. Use non-interactive `ssh host cmd` for your own work. A person who wants a shell
+  nobody else sees uses `ssh -t pi@<board> plain` (setup-pi 0.0.post126 and later).
 - **Someone only watching** the web page, the camera, or a tmux window that has had no key
   press for 5 minutes is not detected. A viewer who is reading is not "using" the
   board by the activity rule.
-- **A long job in the web terminal** (a 20-minute build watched on the camera): on ps1 it is
+- **A long job in the web terminal** (a 20-minute build watched on the camera) is
   seen only through `tmux windows running a program` (its shell runs under the tmux server,
   not sshd), and only for 5 minutes after the last key press in its session; after that it
   is listed under `tmux windows running a program, idle` and the verdict can be `idle`. Tell
   the user what is running before you disturb it. A job that is a shell busy on its own, with
-  no child process, is missed there, and so is one started with `nohup` or `&` that outlived its
-  shell. On welland the login shell is a child of sshd, so `commands
-  running for other logins` lists it while the terminal is open, job or not.
+  no child process, is missed, and so is one started with `nohup` or `&` that outlived its
+  shell.
 - **A forgotten program** left running in a tmux window (`minicom`, `htop`) counts as in use
   for 5 minutes after the last key press in its session, then as idle, listed with its pid,
   program and minutes since the last key press. Tell the user which program your work will

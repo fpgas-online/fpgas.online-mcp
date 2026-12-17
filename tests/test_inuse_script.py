@@ -271,7 +271,7 @@ PANES_MINICOM = "100 {ago%d} minicom\n200 {ago%d} zsh\n"
 def test_tmux_window_asks_tmux_for_the_session_key_press_clock(scratch, awk):
     run_script(scratch, awk, clients="", panes=PANES_MINICOM % (10, 10))
     args = (scratch / "fake" / "tmux_args").read_text()
-    assert "list-panes -a -F #{pane_pid} #{session_activity} #{pane_current_command}" in args
+    assert "list-panes -a -F #{?pane_dead,,#{pane_pid} #{session_activity} #{pane_current_command}}" in args
 
 
 def test_program_with_a_key_press_under_300s_is_in_use(scratch, awk):
@@ -293,6 +293,12 @@ def test_shell_with_a_child_and_no_key_press_is_idle_and_names_the_child(scratch
     out = run_script(scratch, awk, panes="300 {ago400} bash\n", ps_a="  300 sleep 120\n  999 other\n")
     assert verdict_of(out) == "verdict: idle", out
     assert "  window pid 300 (bash), no key press for 6 min: sleep 120" in out, out
+
+
+def test_a_dead_pane_is_not_listed(scratch, awk):
+    # tmux gives an empty line for a pane that has ended (the help window since setup-pi 0.0.post126)
+    out = run_script(scratch, awk, panes="\n300 {ago10} zsh\n\n")
+    assert "window pid" not in out and verdict_of(out) == "verdict: idle", out
 
 
 def test_shell_at_its_prompt_is_not_listed(scratch, awk):
