@@ -17,7 +17,8 @@ Format (all times ISO 8601 UTC, `Z` suffix):
       "override_reason": null,              # why an in-use board was claimed anyway
       "tt_state_at_claim": null,            # Tiny Tapeout state seen at claim time
       "host": null,                         # Tiny Tapeout: the Pi it is plugged into ("welland:pi-sw2-p7")
-      "allow_unoffered": false              # reach this welland Pi although the site does not offer it
+      "allow_unoffered": false,             # reach this welland Pi although the site does not offer it
+      "held_at_claim": null                 # the hold on a board of its Pi that override_reason was given for
     }
 
 One claim per Pi: a claim's hardware key is its `host`, else its board. A new claim is refused
@@ -76,6 +77,9 @@ class Claim:
     # the in-use verdict the claim was taken on (None: a renewal-only or older claim file): power_cycle
     # honours override_reason on an unknown verdict only when the override was given for unknown
     verdict_at_claim: str | None = None
+    # the hold (its text) on a board of the Pi when the claim was taken with override_reason: power_cycle cuts a
+    # held board only on an override given while that very hold ran, not on one given for an in-use verdict
+    held_at_claim: str | None = None
     holder_connected: bool = False  # in memory only, not persisted
 
     @property
@@ -172,6 +176,7 @@ class ClaimStore:
             "host": claim.host,
             "allow_unoffered": claim.allow_unoffered,
             "verdict_at_claim": claim.verdict_at_claim,
+            "held_at_claim": claim.held_at_claim,
         }
         fd, tmp = tempfile.mkstemp(dir=self._dir, prefix=".claim-", suffix=".tmp")
         try:
@@ -200,6 +205,7 @@ class ClaimStore:
                 host=d.get("host"),
                 allow_unoffered=d.get("allow_unoffered") is True,
                 verdict_at_claim=_verdict_or_none(d.get("verdict_at_claim")),
+                held_at_claim=d.get("held_at_claim") if isinstance(d.get("held_at_claim"), str) else None,
             )
         except FileNotFoundError:
             return None
@@ -281,6 +287,7 @@ class ClaimStore:
         host: str | None = None,
         allow_unoffered: bool = False,
         verdict_at_claim: str | None = None,
+        held_at_claim: str | None = None,
     ) -> Claim:
         """Claim board, or renew claim_id. `host`: the Pi the board is plugged into; `allow_unoffered`:
         the board may be reached although its site does not offer it; `verdict_at_claim`: the in-use
@@ -326,6 +333,7 @@ class ClaimStore:
                     host=host,
                     allow_unoffered=allow_unoffered,
                     verdict_at_claim=_verdict_or_none(verdict_at_claim),
+                    held_at_claim=held_at_claim,
                     holder_connected=holder in self._connected,
                 )
             self._write(claim)

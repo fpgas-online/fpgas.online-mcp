@@ -325,3 +325,13 @@ def test_the_status_shows_a_hold():
     board = {"id": "welland:pi-sw1-p2", "condition": "operational", "held": HOLD}
     assert f"{WILLOW} held until 2026-12-13T01:15:00+00:00 by fo-acorn: a test" in fmt_status({"board": board})
     assert "held" not in fmt_status({"board": {**board, "held": None}})
+
+
+async def test_a_hold_from_a_site_that_does_not_name_the_board_reads_properly(client, site):  # noqa: F811
+    reg = json.loads((FIX / "welland_registry_conditions.json").read_text())
+    unnamed = {k: v for k, v in HOLD.items() if k != "board"}
+    next(m for m in reg["machines"] if m["hostname"] == "pi-sw1-p2").update(offered=False, held=unnamed)
+    site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=reg)
+    board = by_id(await inventory(client, "welland"))["welland:pi-sw1-p2"]
+    assert "a board of it is held for maintenance until 2026-12-13T01:15:00+00:00" in not_offered(board)
+    assert "a board of it held until" in fmt_status({"board": board.to_dict()})

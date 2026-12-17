@@ -6,6 +6,7 @@ page (HTTP 404), like a real Pi welland does not offer.
 """
 
 import contextlib
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -455,12 +456,12 @@ async def test_the_list_names_the_boards_that_are_held(stack):  # noqa: F811
     assert "held for maintenance until" in status["not_offered"]
 
 
-def hold_one_of_two(stack):  # noqa: F811
+def hold_one_of_two(stack, pi="pi-sw1-p2"):  # noqa: F811
     """The Pi stays offered (its Tiny Tapeout board is free) while its Acorn is held."""
     registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
     hold = {"board": "acorn-willow 0x0054b48664b04854", "until": "2026-12-13T01:15:00+00:00", "since": "x",
             "by": "fo-acorn", "why": "fallback test"}
-    next(m for m in registry["machines"] if m["hostname"] == "pi-sw1-p2").update(offered=True, held=hold)
+    next(m for m in registry["machines"] if m["hostname"] == pi).update(offered=True, held=hold)
     stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
 
 
@@ -484,3 +485,46 @@ async def test_a_power_cycle_stops_for_a_held_board_unless_the_claim_has_the_use
         await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the user said the test is over")
         await c.call("power_cycle", board=OFFERED)
     assert stack.power.claims[-1].override_reason == "the user said the test is over"
+
+
+async def test_an_override_given_for_something_else_does_not_cut_a_held_board(stack):  # noqa: F811
+    hold_one_of_two(stack)
+    async with broker() as c:
+        await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the user said the test is over")
+        stored = stack.state.claims.for_board(OFFERED)
+        assert stored.held_at_claim.startswith("acorn-willow 0x0054b48664b04854 is held")
+        # as if the override had been given for an in-use verdict before the hold began
+        stack.state.claims._write(dataclasses.replace(stored, held_at_claim=None))
+        e = await refused(c, "power_cycle", board=OFFERED)
+        assert e.code == "held" and "does not count" in e.message
+        # and for another hold than the one that runs now
+        stack.state.claims._write(dataclasses.replace(stored, held_at_claim=stored.held_at_claim + " (an older one)"))
+        e = await refused(c, "power_cycle", board=OFFERED)
+        assert e.code == "held"
+    assert not stack.power.claims
+
+
+async def test_an_override_without_a_hold_records_none(stack):  # noqa: F811
+    async with broker() as c:
+        await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the user agreed")
+    assert stack.state.claims.for_board(OFFERED).held_at_claim is None
+
+
+TT = "tinytapeout:tt-ab2a48a7ee008dd9"  # test_mcp's TT_CHIP: its page names pi-sw2-p11
+
+
+async def test_a_tiny_tapeout_board_on_a_pi_with_a_held_board_is_told_and_not_cycled(stack):  # noqa: F811
+    hold_one_of_two(stack, "pi-sw2-p11")
+    async with broker() as c:
+        claim = await c.call("claim_board", board=TT, purpose="design test")
+        assert claim["held"].startswith("acorn-willow 0x0054b48664b04854 is held for maintenance")
+        e = await refused(c, "power_cycle", board=TT)
+        assert e.code == "held"
+    assert not stack.power.claims
+
+
+async def test_a_tiny_tapeout_claim_with_an_unreadable_registry_is_refused_loudly(stack):  # noqa: F811
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(503)
+    async with broker() as c:
+        e = await refused(c, "claim_board", board=TT, purpose="design test")
+    assert e.code == "site_unavailable" and "held" in e.message

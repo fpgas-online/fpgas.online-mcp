@@ -29,7 +29,8 @@ from .boards import (
     BoardId,
     _chosen,
     carries_tt,
-    held_warning,
+    hold_text,
+    hold_warning,
     host_changed,
     inventory,
     needs_option,
@@ -267,6 +268,23 @@ async def _live_host(state: State, board: Board) -> BoardId | None:
         raise BrokerError(
             "site_unavailable", f"cannot read the board page of {board.id} to find its Pi: {e}; try again in a minute"
         ) from e
+
+
+async def _pi_hold(state: State, board: Board, host: str | None) -> dict | None:
+    """The hold on a board of the Pi this board is on: its own registry entry's, or for a Tiny Tapeout board (listed
+    from its own site, which says nothing of holds) that of `host`, its Pi, in the welland registry. A registry that
+    cannot be read is site_unavailable: whether a held board would be cut is not guessed."""
+    if board.site != "tinytapeout" or not host:
+        return board.held
+    inv = await inventory(state.sites, "welland")
+    if "welland" in inv.notes and inv.notes["welland"].startswith("unavailable"):
+        raise BrokerError(
+            "site_unavailable",
+            f"cannot read the welland registry to see whether a board of {host}, the Pi of {board.id}, is held: "
+            f"{inv.notes['welland']}; try again in a minute",
+        )
+    pi = next((b for b in inv.boards if str(b.id) == host), None)
+    return pi.held if pi is not None else None
 
 
 def _check_host(board: Board, claim: Claim, live: BoardId) -> None:
@@ -543,6 +561,8 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
             )
         if board.site == "tinytapeout":
             tt_state = await _tt_state(state, board)
+    # renewal: the claim's Pi as stored; a renewal keeps held_at_claim as stored, as it does override_reason
+    hold = await _pi_hold(state, board, str(host) if host else (existing.host if existing else None))
     if conn.closed():  # the caller gave up during the check: a claim now would be one it never learns of
         log.info("not claiming %s: the client hung up during the in-use check", board.id)
         raise BrokerError("cancelled", "the claim call was cancelled; nothing was claimed")
@@ -558,6 +578,7 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
             host=str(host) if host else None,
             allow_unoffered=allow,
             verdict_at_claim=verdict.verdict if verdict is not None else None,
+            held_at_claim=hold_text(hold) if hold and override and renew_id is None else None,
         )
     except ClaimConflict as e:
         raise _conflict(e) from e
@@ -586,7 +607,7 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
         result["override_reason"] = claim.override_reason
     if claim.allow_unoffered:
         result["allow_unoffered"] = True
-    if warning := held_warning(board):  # also when the Pi is offered for another board of it
+    if warning := hold_warning(hold):  # also when the Pi is offered for another board of it
         result["held"] = warning
     _offered_note(result, board, claim.allow_unoffered)
     if verdict is not None:
@@ -802,11 +823,13 @@ async def op_power_cycle(state: State, args: dict, conn: Conn) -> dict:
     board = await _resolve(state, args)
     claim = _claim_for(state, board, args, conn)
     await _gate(state, board, claim)
-    if board.held and not claim.override_reason:
+    hold = await _pi_hold(state, board, claim.host)
+    if hold and not (claim.override_reason and claim.held_at_claim == hold_text(hold)):
         raise BrokerError(
             "held",
-            f"not power cycled: {held_warning(board)}. Ask the user; only if they agree, release this claim and claim "
-            "again with override_reason saying so",
+            f"not power cycled: {hold_warning(hold)}. Ask the user; only if they agree, release this claim and claim "
+            "again with override_reason saying so (an override given before this hold, or for an in-use board, does "
+            "not count)",
         )
     live = await _host_or_none(state, board)
     if live is not None:  # before the slow in-use check; power_cycle checks again at the toggle

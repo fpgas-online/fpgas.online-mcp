@@ -173,6 +173,7 @@ async def test_file_format_and_modes(store, tmp_path):
         "host": None,
         "allow_unoffered": False,
         "verdict_at_claim": None,
+        "held_at_claim": None,
     }
     assert sorted(p.name for p in d.iterdir()) == [".lock", "welland_sw1-p1.json"]
 
@@ -422,3 +423,10 @@ async def test_old_or_odd_claim_file_reads_verdict_at_claim_none(store, tmp_path
         data["verdict_at_claim"] = value
     path.write_text(json.dumps(data))
     assert store.get(c.claim_id).verdict_at_claim is None
+
+
+async def test_held_at_claim_stored_read_back_and_kept_on_renewal(store, tmp_path, clock):
+    c = await store.claim(BOARD, 30, "x", "a@h", override_reason="user ok", held_at_claim="b is held until t by p: w")
+    assert ClaimStore(tmp_path, clock).get(c.claim_id).held_at_claim == "b is held until t by p: w"
+    r = await store.claim(BOARD, 60, "y", "a@h", claim_id=c.claim_id, held_at_claim="another")
+    assert r.held_at_claim == "b is held until t by p: w"  # a renewal keeps it, as it keeps override_reason

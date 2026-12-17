@@ -203,7 +203,10 @@ def _held(machine: dict) -> dict | None:
     hold = machine.get("held")
     if not isinstance(hold, dict):
         return None
-    return {key: str(hold.get(key) or "?")[:200] for key in ("board", "until", "by", "why")}
+    held = {key: str(hold.get(key) or "?")[:200] for key in ("board", "until", "by", "why")}
+    if not hold.get("board"):  # a site from before holds named the board
+        held["board"] = "a board of it"
+    return held
 
 
 async def _welland(sites: SiteClient) -> list[Board]:
@@ -335,18 +338,23 @@ def needs_option(board: Board, allow_unoffered: bool) -> bool:
     return board.site == "welland" and board.offered is not True and not allow_unoffered
 
 
-def held_text(board: Board) -> str:
+def hold_text(hold: dict | None) -> str:
     """ "acorn-willow 0x0054b48664b04854 is held for maintenance until 2026-12-13T01:15:00+00:00 by fo-acorn: fallback
-    test", or "" when no board of it is held."""
-    return "{board} is held for maintenance until {until} by {by}: {why}".format(**board.held) if board.held else ""
+    test", or "" for no hold."""
+    return "{board} is held for maintenance until {until} by {by}: {why}".format(**hold) if hold else ""
 
 
-def held_warning(board: Board) -> str:
+def held_text(board: Board) -> str:
+    """hold_text of a board's own hold ("" when no board of its Pi is held)."""
+    return hold_text(board.held)
+
+
+def hold_warning(hold: dict | None) -> str:
     """What a claim says, and why a power cycle stops, when a board of the Pi is held: a claim, a connection and a
-    command reach the whole Pi, and a power cycle cuts every board on it. "" when none is held."""
-    if not board.held:
+    command reach the whole Pi, and a power cycle cuts every board on it. "" for no hold."""
+    if not hold:
         return ""
-    return (f"{held_text(board)}. It is on this Pi: connect and run reach it too, and a power cycle cuts its power. "
+    return (f"{hold_text(hold)}. It is on this Pi: connect and run reach it too, and a power cycle cuts its power. "
             "Leave it alone unless the user says it is theirs")
 
 
