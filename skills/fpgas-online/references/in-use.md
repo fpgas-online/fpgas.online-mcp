@@ -311,10 +311,11 @@ count, not the connection list.
   exactly that address and port. It does not cover a second ssh process of yours that is
   not the master (a separate `ssh -tt` of yours is a different port and counts as another
   user, correctly, if you keep it open).
-- **One shared shell.** All interactive logins share one tmux window and one shell, so a
-  person on the web terminal sees what an agent types there and the reverse. Typing `exit`
-  there ended that window for everyone in testing at ps1 (the tmux server went away, closing
-  every attached terminal). Use non-interactive `ssh host cmd` for your own work.
+- **One shared session.** Every interactive login gets its own window in the shared tmux
+  session `default`, and every login sees and can type in every window, so a person on the
+  web terminal sees what an agent types there and the reverse. `exit` closes only that
+  window. Use non-interactive `ssh host cmd` for your own work. A person who wants a shell
+  nobody else sees uses `ssh -t pi@<board> plain` (setup-pi 0.0.post126 and later).
 - **Someone only watching** the web page, the camera, or a tmux window that has had no key
   press for 5 minutes is not detected. A viewer who is reading is not "using" the
   board by the activity rule.
