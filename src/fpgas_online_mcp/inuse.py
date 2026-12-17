@@ -280,6 +280,9 @@ def _usable_status(status: dict, entry) -> str | None:
         return "status.json is stale (the site could not be refreshed)"
     if status.get("reachable") is not True:
         return "the board is not reachable (no status from the site)"
+    board = status.get("board")
+    if isinstance(board, dict) and board.get("present") is False:
+        return "the board is not connected to its Pi (board.present is false)"
     return None
 
 
@@ -344,7 +347,7 @@ async def _check_tt(board: Board, sites, claim: Claim | None, clock, sleep, now)
 async def _check_tt_clients(board: Board, sites, clock, sleep) -> Verdict:
     """Chip boards: idle only when `clients` (serial clients) is 0 and `idle_display.state` is not 'in use' on
     two reads at least TT_MIN_GAP_S apart. The daemon says 'in use' of any board, also while it is busy on the
-    board or holds a visitor back, who is not in `clients` yet; its other states are about FPGA boards only."""
+    board or holds a visitor back, who is not in `clients` yet; its other states say nothing about use."""
     first_ok: float | None = None
     for _ in range(TT_MAX_READS):
         status, entry = await sites.tt_status(board.name, live=True)

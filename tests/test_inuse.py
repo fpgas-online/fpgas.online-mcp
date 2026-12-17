@@ -412,6 +412,13 @@ async def test_chip_board_unreadable_is_unknown(st):
     assert v.verdict == "unknown" and v.signals
 
 
+@pytest.mark.parametrize("b", [CHIP, board("tinytapeout", "fpga-2")])
+@pytest.mark.parametrize("state", ["board not present", "loaded", None])
+async def test_a_board_that_is_not_present_is_unknown(b, state):
+    v, _, sites = await run_tt({**tt(state), "board": {"present": False}}, b=b)
+    assert v.verdict == "unknown" and "not connected to its Pi" in v.signals[0] and sites.reads == 1
+
+
 async def test_chip_board_stale_is_unknown():
     v, _, _ = await run_tt(tt(None), b=CHIP, stale=True)
     assert v.verdict == "unknown" and "stale" in v.signals[0]
