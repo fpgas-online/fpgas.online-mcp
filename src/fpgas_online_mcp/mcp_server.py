@@ -404,7 +404,8 @@ def build_server(fe: Frontend) -> MCPServer:
             "refuse until you release and claim it again. Returns a claim_id; claiming again renews it (no new "
             "check). Default 30 minutes, at most 240. welland offers only Pis whose boot check passed; to use one "
             "that is up but not offered, pass allow_unoffered, only when the user asks for it: the claim keeps it "
-            "(connect, run and power_cycle use it) and shows it to others.",
+            "(connect, run and power_cycle use it) and shows it to others. When somebody holds a board of the "
+            "same Pi from visitors, the answer says so under held: leave that board alone.",
             _hints(False, True, False, destructive=False, title="Claim a board"),
         ),
         (
@@ -436,7 +437,9 @@ def build_server(fe: Frontend) -> MCPServer:
             "every session on the board and wipes the host: tell the user first. Needs your claim and a fresh "
             "in-use check that sees nobody else. A board that is down (hung) reads unknown: claim it with "
             "override_reason (only if the user agrees) and this cycles it, never one that reads in use; it is "
-            "then back only on a boot younger than the toggle. Slow: the check (up to 3 minutes on Tiny "
+            "then back only on a boot younger than the toggle. Refused (held) while a board of the same Pi is held "
+            "from visitors, unless the claim was taken with override_reason while that hold ran, the user having "
+            "agreed. Slow: the check (up to 3 minutes on Tiny "
             "Tapeout) plus up to 5 minutes waiting for the board, so allow about 8 minutes.",
             _hints(False, True, False, destructive=True, title="Power-cycle a board"),
         ),

@@ -113,8 +113,7 @@ welland offers a Pi (lists it on `/fpgas/`, with a board page) only when its boo
 check passed. A Pi that is up but not offered (condition `attention`) still takes
 ssh; `board_status` and `claim_board` reach one with `allow_unoffered`, which an
 agent should pass only when the user asks for it (the Pi may be under
-maintenance). `held` (`until`, `by`, `why`) says that somebody keeps the board from visitors
-for a while although it works: leave it alone unless the user says it is theirs. The claim keeps the setting for `connect`, `run` and `power_cycle`
+maintenance). The claim keeps the setting for `connect`, `run` and `power_cycle`
 and shows it to everyone; the results carry an `offered_note`. Without it, nothing
 reaches such a Pi over ssh. `claim_board` refuses the option for a `missing` Pi,
 one on the setup port, and ps1 and Tiny Tapeout boards (`board_status` ignores
@@ -122,6 +121,15 @@ it there and says why), and `connect`, `run` and `power_cycle` refuse a claim
 whose Pi has since gone missing or onto the setup port. Why a Pi
 is not offered is on its fleet page, `https://welland.fpgas.online/fleet/<serial>/`
 (`board_status` gives the link).
+
+`held` (`board`, `until`, `by`, `why`) says that somebody keeps a board from
+visitors for a while although it works: leave it alone unless the user says it
+is theirs. A Pi with a Tiny Tapeout board can stay offered while its other board
+is held. A claim on a Pi with a held board says so under `held`, and
+`power_cycle` refuses (code `held`), since it cuts the held board's power,
+unless the claim was taken with `override_reason` while that hold ran, the user
+having agreed. For a Tiny Tapeout board this is the hold of the welland Pi it is
+on.
 
 Tool-call timeout: Claude Code's default for MCP tool calls is about 28 hours
 (`MCP_TOOL_TIMEOUT`, milliseconds; a per-server `timeout` field in `.mcp.json`
