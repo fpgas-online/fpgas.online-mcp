@@ -143,7 +143,7 @@ class Board:
     as_of: str
     stale: bool
     setup_port: bool = False  # welland: on the setup port, being set up
-    held: dict | None = None  # welland: {until, by, why}: the site keeps the board from visitors until then
+    held: dict | None = None  # welland: {board, until, by, why}: the site keeps that board of the Pi from visitors
 
     def to_dict(self) -> dict:
         return {
@@ -198,11 +198,12 @@ def _chosen(machines: list[dict]) -> dict[str, dict]:
 
 
 def _held(machine: dict) -> dict | None:
-    """The hold on a machine's board (the registry's `held`), or None; a registry from before holds has none."""
+    """The hold on a board of a machine (the registry's `held`: which board, as its label names it, until when, by whom
+    and why), or None; a registry from before holds has none. A Pi with two boards can be offered with one held."""
     hold = machine.get("held")
     if not isinstance(hold, dict):
         return None
-    return {key: str(hold.get(key) or "?")[:200] for key in ("until", "by", "why")}
+    return {key: str(hold.get(key) or "?")[:200] for key in ("board", "until", "by", "why")}
 
 
 async def _welland(sites: SiteClient) -> list[Board]:
@@ -335,8 +336,18 @@ def needs_option(board: Board, allow_unoffered: bool) -> bool:
 
 
 def held_text(board: Board) -> str:
-    """ "held for maintenance until 2026-12-13T01:15:00+00:00 by fo-acorn: fallback test", or "" when it is not."""
-    return "held for maintenance until {until} by {by}: {why}".format(**board.held) if board.held else ""
+    """ "acorn-willow 0x0054b48664b04854 is held for maintenance until 2026-12-13T01:15:00+00:00 by fo-acorn: fallback
+    test", or "" when no board of it is held."""
+    return "{board} is held for maintenance until {until} by {by}: {why}".format(**board.held) if board.held else ""
+
+
+def held_warning(board: Board) -> str:
+    """What a claim says, and why a power cycle stops, when a board of the Pi is held: a claim, a connection and a
+    command reach the whole Pi, and a power cycle cuts every board on it. "" when none is held."""
+    if not board.held:
+        return ""
+    return (f"{held_text(board)}. It is on this Pi: connect and run reach it too, and a power cycle cuts its power. "
+            "Leave it alone unless the user says it is theirs")
 
 
 def not_offered(board: Board) -> str:
@@ -362,7 +373,7 @@ def offered_note(board: Board) -> str:
     """The note on results for a Pi reached with allow_unoffered that the site does not offer."""
     note = OFFERED_NOTE.format(condition=board.condition)
     if board.held:
-        note += f"; it is {held_text(board)}"
+        note += f"; {held_text(board)}"
     if board.stale:
         note += " (the fleet registry could not be refreshed; this may be out of date)"
     return note

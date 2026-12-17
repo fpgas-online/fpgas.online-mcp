@@ -75,7 +75,7 @@ def _port_text(p: dict) -> str:
 
 
 def _held_text(hold: dict) -> str:
-    return "held until {until} by {by}: {why}".format(**hold)
+    return "{board} held until {until} by {by}: {why}".format(**{"board": "a board", **hold})
 
 
 # --- formatters (result of the op -> text) --------------------------------------------------------

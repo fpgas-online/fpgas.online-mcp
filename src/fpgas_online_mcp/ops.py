@@ -29,6 +29,7 @@ from .boards import (
     BoardId,
     _chosen,
     carries_tt,
+    held_warning,
     host_changed,
     inventory,
     needs_option,
@@ -585,6 +586,8 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
         result["override_reason"] = claim.override_reason
     if claim.allow_unoffered:
         result["allow_unoffered"] = True
+    if warning := held_warning(board):  # also when the Pi is offered for another board of it
+        result["held"] = warning
     _offered_note(result, board, claim.allow_unoffered)
     if verdict is not None:
         result["in_use"] = _verdict_view(verdict)
@@ -799,6 +802,12 @@ async def op_power_cycle(state: State, args: dict, conn: Conn) -> dict:
     board = await _resolve(state, args)
     claim = _claim_for(state, board, args, conn)
     await _gate(state, board, claim)
+    if board.held and not claim.override_reason:
+        raise BrokerError(
+            "held",
+            f"not power cycled: {held_warning(board)}. Ask the user; only if they agree, release this claim and claim "
+            "again with override_reason saying so",
+        )
     live = await _host_or_none(state, board)
     if live is not None:  # before the slow in-use check; power_cycle checks again at the toggle
         _check_host(board, claim, live)

@@ -37,8 +37,8 @@ the type for `Fomu`, `TT FPGA`, `TT chip`, `NeTV2`, `Acorn`, `PCIe card`.
 
 `condition` (four values):
 
-- `operational`: the machine is offered (checking in, and its FPGA check passed in the boot it
-  is running now), unless `held` says that somebody keeps its board from visitors.
+- `operational`: checking in, and its FPGA check passed in the boot it is running now. It is
+  offered unless `held` says that somebody keeps its page's board from visitors.
 - `checking`: it is checking in but its FPGA check has not finished this boot. Not offered;
   try again shortly.
 - `attention`: not offered and should be: its check failed or could not finish, or it has
@@ -46,10 +46,15 @@ the type for `Fomu`, `TT FPGA`, `TT chip`, `NeTV2`, `Acorn`, `PCIe card`.
 - `missing`: has not checked in for more than 6 hours (powered off, unplugged, or moved).
   `last_seen` says when.
 
-`offered` is `true` only for machines the site invites you to use: the `operational` ones that
-are not held. `held` is null, or `{"until", "since", "by", "why"}`: the board works, and somebody is
-using it for maintenance until then. Leave a held board alone unless the user says it is theirs.
-Use only offered ones. A board that is not offered may be in someone else's hands.
+`offered` is `true` only for machines the site invites you to use: the `operational` ones whose
+page is not held. `held` is null, or `{"board", "until", "by", "why"}`: that board (as its label
+names it) works, and somebody keeps it from visitors for maintenance until then. A Pi with two
+boards can be `offered` with `held` set: its Tiny Tapeout board is free on its own site while its
+other board is held. A claim on such a Pi says so (`held` in its answer): connect and run reach
+the held board too, and `power_cycle` refuses, because it would cut the held board's power, unless
+the claim was taken with `override_reason` after the user agreed. Leave a held board alone unless
+the user says it is theirs. Use only offered Pis. A board that is not offered may be in someone
+else's hands.
 
 ### Pis welland does not offer
 

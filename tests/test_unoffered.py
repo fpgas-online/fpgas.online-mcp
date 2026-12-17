@@ -440,15 +440,47 @@ async def test_board_status_without_the_in_use_check_still_says_not_offered(stac
 
 async def test_the_list_names_the_boards_that_are_held(stack):  # noqa: F811
     registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
-    hold = {"until": "2026-12-13T01:15:00+00:00", "since": "x", "by": "fo-acorn", "why": "a test"}
+    hold = {"board": "acorn-willow 0x0054b48664b04854", "until": "2026-12-13T01:15:00+00:00", "since": "x",
+            "by": "fo-acorn", "why": "a test"}
     next(m for m in registry["machines"] if m["hostname"] == "pi-sw1-p2").update(offered=False, held=hold)
     stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
     async with broker() as c:
         listed = await c.call("list_boards", site="welland")
         others = await c.call("list_boards", site="ps1")
         status = await c.call("board_status", board=OFFERED, check_use=False)
-    assert listed["held"] == {OFFERED: {"until": hold["until"], "by": "fo-acorn", "why": "a test"}}
+    assert listed["held"] == {OFFERED: {k: hold[k] for k in ("board", "until", "by", "why")}}
     assert "held" not in others
-    said = "held until 2026-12-13T01:15:00+00:00 by fo-acorn: a test"
+    said = "acorn-willow 0x0054b48664b04854 held until 2026-12-13T01:15:00+00:00 by fo-acorn: a test"
     assert f"{OFFERED}: {said}" in cli.fmt_boards(listed) and said in cli.fmt_status(status)
     assert "held for maintenance until" in status["not_offered"]
+
+
+def hold_one_of_two(stack):  # noqa: F811
+    """The Pi stays offered (its Tiny Tapeout board is free) while its Acorn is held."""
+    registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
+    hold = {"board": "acorn-willow 0x0054b48664b04854", "until": "2026-12-13T01:15:00+00:00", "since": "x",
+            "by": "fo-acorn", "why": "fallback test"}
+    next(m for m in registry["machines"] if m["hostname"] == "pi-sw1-p2").update(offered=True, held=hold)
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+
+
+async def test_a_claim_on_an_offered_pi_says_that_a_board_of_it_is_held(stack):  # noqa: F811
+    hold_one_of_two(stack)
+    async with broker() as c:
+        claim = await c.call("claim_board", board=OFFERED, purpose="blink")
+    assert claim["held"].startswith("acorn-willow 0x0054b48664b04854 is held for maintenance until")
+    assert "a power cycle cuts its power" in claim["held"]
+
+
+async def test_a_power_cycle_stops_for_a_held_board_unless_the_claim_has_the_users_word(stack):  # noqa: F811
+    hold_one_of_two(stack)
+    async with broker() as c:
+        await c.call("claim_board", board=OFFERED, purpose="blink")
+        e = await refused(c, "power_cycle", board=OFFERED)
+        assert e.code == "held" and "acorn-willow" in str(e) and "override_reason" in str(e)
+        assert not stack.power.claims
+        claim = await c.call("claim_board", board=OFFERED, purpose="blink")
+        await c.call("release_board", claim_id=claim["claim_id"])
+        await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the user said the test is over")
+        await c.call("power_cycle", board=OFFERED)
+    assert stack.power.claims[-1].override_reason == "the user said the test is over"

@@ -298,7 +298,9 @@ async def test_offered_note_says_when_the_registry_is_stale(client, site):  # no
     )
 
 
-HOLD = {"until": "2026-12-13T01:15:00+00:00", "since": "2026-12-13T00:30:00+00:00", "by": "fo-acorn", "why": "a test"}
+WILLOW = "acorn-willow 0x0054b48664b04854"
+HOLD = {"board": WILLOW, "until": "2026-12-13T01:15:00+00:00", "since": "2026-12-13T00:30:00+00:00", "by": "fo-acorn",
+        "why": "a test"}
 
 
 async def test_a_held_board_says_until_when_by_whom_and_why(client, site):  # noqa: F811
@@ -308,8 +310,8 @@ async def test_a_held_board_says_until_when_by_whom_and_why(client, site):  # no
     boards = by_id(await inventory(client, "welland"))
     board = boards["welland:pi-sw1-p2"]
     assert board.condition == "operational" and board.offered is False
-    assert board.to_dict()["held"] == {"until": HOLD["until"], "by": "fo-acorn", "why": "a test"}
-    said = "held for maintenance until 2026-12-13T01:15:00+00:00 by fo-acorn: a test"
+    assert board.to_dict()["held"] == {"board": WILLOW, "until": HOLD["until"], "by": "fo-acorn", "why": "a test"}
+    said = f"{WILLOW} is held for maintenance until 2026-12-13T01:15:00+00:00 by fo-acorn: a test"
     assert said in not_offered(board) and said in offered_note(board)
     other = boards["welland:pi-sw2-p38"]
     assert other.held is None and "held" not in not_offered(other) and "held" not in offered_note(other)
@@ -321,5 +323,5 @@ async def test_a_registry_without_holds_reads_as_none(client):  # noqa: F811
 
 def test_the_status_shows_a_hold():
     board = {"id": "welland:pi-sw1-p2", "condition": "operational", "held": HOLD}
-    assert "held until 2026-12-13T01:15:00+00:00 by fo-acorn: a test" in fmt_status({"board": board})
+    assert f"{WILLOW} held until 2026-12-13T01:15:00+00:00 by fo-acorn: a test" in fmt_status({"board": board})
     assert "held" not in fmt_status({"board": {**board, "held": None}})
