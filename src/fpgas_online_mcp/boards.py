@@ -17,7 +17,7 @@ NOTES = {
 # Every Tiny Tapeout board is plugged into a Pi of this site; the board page names which one.
 TT_HOST_SITE = "welland"
 
-# A welland Pi is up and running in these registry conditions (operational: offered; attention: up
+# A welland Pi is up and running in these registry conditions (operational: offered unless held; attention: up
 # but not offered, its boot check failed or found no board). `missing` stopped checking in.
 UP = ("operational", "attention")
 OFFERED_NOTE = (
@@ -143,6 +143,7 @@ class Board:
     as_of: str
     stale: bool
     setup_port: bool = False  # welland: on the setup port, being set up
+    held: dict | None = None  # welland: {board, until, by, why}: the site keeps that board of the Pi from visitors
 
     def to_dict(self) -> dict:
         return {
@@ -158,6 +159,7 @@ class Board:
             "as_of": self.as_of,
             "stale": self.stale,
             "setup_port": self.setup_port,
+            "held": self.held,
         }
 
 
@@ -195,6 +197,18 @@ def _chosen(machines: list[dict]) -> dict[str, dict]:
     return chosen
 
 
+def _held(machine: dict) -> dict | None:
+    """The hold on a board of a machine (the registry's `held`: which board, as its label names it, until when, by whom
+    and why), or None; a registry from before holds has none. A Pi with two boards can be offered with one held."""
+    hold = machine.get("held")
+    if not isinstance(hold, dict):
+        return None
+    held = {key: str(hold.get(key) or "?")[:200] for key in ("board", "until", "by", "why")}
+    if not hold.get("board"):  # a site from before holds named the board
+        held["board"] = "a board of it"
+    return held
+
+
 async def _welland(sites: SiteClient) -> list[Board]:
     machines, entry = await sites.welland_registry()
     boards = []
@@ -213,6 +227,7 @@ async def _welland(sites: SiteClient) -> list[Board]:
                 last_seen=m.get("last_seen"),
                 boot_id=boot_id,
                 setup_port=m.get("setup_port") is True,
+                held=_held(m),
             )
         )
     return boards
@@ -323,9 +338,30 @@ def needs_option(board: Board, allow_unoffered: bool) -> bool:
     return board.site == "welland" and board.offered is not True and not allow_unoffered
 
 
+def hold_text(hold: dict | None) -> str:
+    """ "acorn-willow 0x0054b48664b04854 is held for maintenance until 2026-12-13T01:15:00+00:00 by fo-acorn: fallback
+    test", or "" for no hold."""
+    return "{board} is held for maintenance until {until} by {by}: {why}".format(**hold) if hold else ""
+
+
+def held_text(board: Board) -> str:
+    """hold_text of a board's own hold ("" when no board of its Pi is held)."""
+    return hold_text(board.held)
+
+
+def hold_warning(hold: dict | None) -> str:
+    """What a claim says, and why a power cycle stops, when a board of the Pi is held: a claim, a connection and a
+    command reach the whole Pi, and a power cycle cuts every board on it. "" for no hold."""
+    if not hold:
+        return ""
+    return (f"{hold_text(hold)}. It is on this Pi: connect and run reach it too, and a power cycle cuts its power. "
+            "Leave it alone unless the user says it is theirs")
+
+
 def not_offered(board: Board) -> str:
     """What to say when the page of a welland Pi is a 404 (the site does not offer it) and the option is off."""
-    head = f"welland does not offer {board.id} (condition {board.condition}); "
+    state = f"condition {board.condition}" + (f"; {held_text(board)}" if board.held else "")
+    head = f"welland does not offer {board.id} ({state}); "
     why = _why_not_unoffered(board)
     if why is None:
         text = head + "if the user wants it anyway and it is up, pass allow_unoffered"
@@ -344,6 +380,8 @@ def not_offered(board: Board) -> str:
 def offered_note(board: Board) -> str:
     """The note on results for a Pi reached with allow_unoffered that the site does not offer."""
     note = OFFERED_NOTE.format(condition=board.condition)
+    if board.held:
+        note += f"; {held_text(board)}"
     if board.stale:
         note += " (the fleet registry could not be refreshed; this may be out of date)"
     return note

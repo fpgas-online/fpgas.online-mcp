@@ -122,6 +122,15 @@ whose Pi has since gone missing or onto the setup port. Why a Pi
 is not offered is on its fleet page, `https://welland.fpgas.online/fleet/<serial>/`
 (`board_status` gives the link).
 
+`held` (`board`, `until`, `by`, `why`) says that somebody keeps a board from
+visitors for a while although it works: leave it alone unless the user says it
+is theirs. A Pi with a Tiny Tapeout board can stay offered while its other board
+is held. A claim on a Pi with a held board says so under `held`, and
+`power_cycle` refuses (code `held`), since it cuts the held board's power,
+unless the claim was taken with `override_reason` while that hold ran, the user
+having agreed. For a Tiny Tapeout board this is the hold of the welland Pi it is
+on.
+
 Tool-call timeout: Claude Code's default for MCP tool calls is about 28 hours
 (`MCP_TOOL_TIMEOUT`, milliseconds; a per-server `timeout` field in `.mcp.json`
 overrides it), so the 5 to 8 minutes a `power_cycle` can take are fine. Other
