@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from fpgas_online_mcp.claims import Claim, ClaimConflict, ClaimGone, ClaimStore
+from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
 BOARD = "welland:sw1-p1"
 
@@ -84,7 +85,7 @@ async def test_conflict(store):
     with pytest.raises(ClaimConflict) as exc:
         await store.claim(BOARD, 30, "other", "b@h")
     assert exc.value.existing == c
-    assert str(exc.value) == "claimed by a@h until 12:30 UTC (blink)"
+    assert str(exc.value) == f"claimed by {W('a@h')} until 12:30 UTC ({W('blink')})"
 
 
 async def test_override_reason_does_not_override_live_claim(store):
@@ -314,7 +315,7 @@ async def test_tt_claim_and_its_pi_exclude_each_other(store, clock):
     with pytest.raises(ClaimConflict) as exc:
         await store.claim(PI, 30, "blink", "b@h")
     assert exc.value.existing == c and exc.value.shared == PI
-    assert str(exc.value) == f"claimed by a@h until 12:30 UTC (chip test), which is on the same Pi ({PI})"
+    assert str(exc.value) == f"claimed by {W('a@h')} until 12:30 UTC ({W('chip test')}), which is on the same Pi ({PI})"
     await store.release(c.claim_id)
     pi = await store.claim(PI, 30, "blink", "b@h")
     with pytest.raises(ClaimConflict) as exc:

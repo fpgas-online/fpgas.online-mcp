@@ -207,14 +207,15 @@ def _remembered(state: State, args: dict, conn: Conn) -> set[str]:
 
 
 def _claim_view(c: Claim, conn: Conn) -> dict:
+    # who holds it, why, and an override's reason are a session's words, the caller's own or another's: wrapped
     view = {
-        "holder": c.holder,
-        "purpose": c.purpose,
+        "holder": wrap_untrusted(c.holder),
+        "purpose": wrap_untrusted(c.purpose),
         "expires": _iso(c.expires),
         "holder_connected": c.holder_connected,
     }
     if c.override_reason:
-        view["override_reason"] = c.override_reason
+        view["override_reason"] = wrap_untrusted(c.override_reason)
     if c.allow_unoffered:  # shown to everyone: why a Pi the site does not offer is in use
         view["allow_unoffered"] = True
     view["claim_id"] = c.claim_id  # the id is the authority; shown to everyone (spec)
@@ -607,8 +608,8 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
     result = {
         "claim_id": claim.claim_id,
         "board": claim.board,
-        "holder": claim.holder,
-        "purpose": claim.purpose,
+        "holder": wrap_untrusted(claim.holder),
+        "purpose": wrap_untrusted(claim.purpose),
         "started": _iso(claim.started),
         "expires": _iso(claim.expires),
         "renewed": renew_id is not None,
@@ -617,7 +618,7 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
         "release_board when done",
     }
     if claim.override_reason:
-        result["override_reason"] = claim.override_reason
+        result["override_reason"] = wrap_untrusted(claim.override_reason)
     if claim.allow_unoffered:
         result["allow_unoffered"] = True
     if warning := hold_warning(hold):  # also when the Pi is offered for another board of it

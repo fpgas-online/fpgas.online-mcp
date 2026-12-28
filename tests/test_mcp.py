@@ -33,6 +33,7 @@ from fpgas_online_mcp.inuse import Verdict
 from fpgas_online_mcp.power import CycleResult
 from fpgas_online_mcp.sites import SiteClient
 from fpgas_online_mcp.ssh import SshManager
+from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
 HERE = Path(__file__).parent
 REPO_TMP = TEST_TMP
@@ -248,7 +249,7 @@ async def test_cycle_port_stops_for_a_claim_taken_during_the_check(stack):
         # a second call for the same port is refused while the first one watches it, another port is not
         assert "another call" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
         ok(await call(other, "claim_board", board=TT_CHIP, purpose="theirs"))  # the board's Pi is on 2/11
-        assert "claimed by other@host" in cycle.should_stop()
+        assert f"claimed by {W('other@host')}" in cycle.should_stop()
         cycle.gate.set()
         ok(await t)
         assert "claimed by" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
@@ -272,7 +273,7 @@ async def test_cycle_port_refuses_the_port_of_a_claimed_board(stack):
     async with stack.session("other@host") as other, stack.session() as c:
         ok(await call(other, "claim_board", board=WELLAND, purpose="theirs"))
         text = err(await call(c, "cycle_port", switch=1, port=2, purpose="t"))
-        assert "claimed by other@host" in text and "theirs" in text
+        assert f"claimed by {W('other@host')}" in text and "theirs" in text
         assert stack.site.count("/management/switches.json") == 0  # before anything is read
 
 
@@ -420,21 +421,22 @@ async def test_claim_refused_when_in_use_then_override(stack):
         assert f"{UNTRUSTED}board says: tmux client" in text
         assert stack.state.claims.for_board(WELLAND) is None
         claim = ok(await call(c, "claim_board", board=WELLAND, purpose="blink", override_reason="Tim said so"))
-        assert claim["override_reason"] == "Tim said so" and claim["in_use"]["verdict"] == "in use"
+        assert claim["override_reason"] == W("Tim said so") and claim["in_use"]["verdict"] == "in use"
         assert stack.state.claims.get(claim["claim_id"]).verdict_at_claim == "in use"
     async with stack.session("other:2@host") as other:
         listed = ok(await call(other, "list_boards", site="welland"))
         mine = listed["claims"][WELLAND]
-        assert mine["override_reason"] == "Tim said so"
+        assert mine["override_reason"] == W("Tim said so")
 
 
 async def test_claim_conflict_and_claim_id_visibility(stack):
     async with stack.session("me:1@host") as me, stack.session("you:2@host") as you:
         claim = ok(await call(me, "claim_board", board=WELLAND, purpose="blink", minutes=45))
-        assert claim["claim_id"].startswith("c-") and claim["holder"] == "me:1@host"
+        assert claim["claim_id"].startswith("c-") and claim["holder"] == W("me:1@host")
         assert claim["in_use"]["verdict"] == "idle"
         text = err(await call(you, "claim_board", board=WELLAND, purpose="mine"))
-        assert "claimed by me:1@host until" in text and "UTC (blink)" in text and "pick another board" in text
+        assert f"claimed by {W('me:1@host')} until" in text and f"UTC ({W('blink')})" in text
+        assert "pick another board" in text
         assert "Never pass another holder's claim_id" in text
 
         seen_by_me = ok(await call(me, "board_status", board=WELLAND, check_use=False))["board"]["claim"]
@@ -442,7 +444,7 @@ async def test_claim_conflict_and_claim_id_visibility(stack):
         assert seen_by_me["claim_id"] == claim["claim_id"] and seen_by_me["yours"] is True
         # the id is the authority and is shown to everyone; only the holder is told it is theirs
         assert seen_by_you["claim_id"] == claim["claim_id"] and "yours" not in seen_by_you
-        assert seen_by_you["holder"] == "me:1@host"
+        assert seen_by_you["holder"] == W("me:1@host")
         assert seen_by_you["holder_connected"] is True
         listed = ok(await call(you, "list_boards", site="welland"))
         listed_claim = listed["claims"][WELLAND]
@@ -552,7 +554,7 @@ async def test_holder_disconnected_after_front_end_closes(stack):
     await asyncio.sleep(0.1)
     async with stack.session("other:2@host") as other:
         claim = ok(await call(other, "board_status", board=WELLAND, check_use=False))["board"]["claim"]
-    assert claim["holder"] == "gone:1@host" and claim["holder_connected"] is False
+    assert claim["holder"] == W("gone:1@host") and claim["holder_connected"] is False
 
 
 # --- connect / run / power_cycle -----------------------------------------------------------------
@@ -623,7 +625,7 @@ async def test_restart_passes_claim_id(stack):
         claim_id = ok(await call(first, "claim_board", board=WELLAND, purpose="long job"))["claim_id"]
     # a new front end (after /mcp reconnect) has a new pid, so a new holder label and no memory
     async with stack.session("tt:2@host") as second:
-        assert "claimed by tt:1@host" in err(await call(second, "run", board=WELLAND, command="echo x"))
+        assert f"claimed by {W('tt:1@host')}" in err(await call(second, "run", board=WELLAND, command="echo x"))
         result = await call(second, "run", board=WELLAND, command="echo again", claim_id=claim_id)
         assert not result.is_error and "again" in text_of(result, 8192)
         assert "not a live claim" in err(await call(second, "run", board="ps1:pi3", command="x", claim_id=claim_id))
@@ -679,12 +681,12 @@ async def test_tinytapeout_board_and_its_pi_exclude_each_other(stack):
         assert stack.state.claims.for_board(TT_CHIP).host == TT_PI
         checks = len(stack.inuse.calls)
         text = err(await call(you, "claim_board", board=TT_PI, purpose="blink"))
-        assert f"{TT_CHIP} is claimed by me:1@host" in text and f"same Pi ({TT_PI})" in text
+        assert f"{TT_CHIP} is claimed by {W('me:1@host')}" in text and f"same Pi ({TT_PI})" in text
         assert len(stack.inuse.calls) == checks  # refused before the slow in-use check
         ok(await call(me, "release_board", claim_id=claim["claim_id"]))
         ok(await call(you, "claim_board", board=TT_PI, purpose="blink", allow_unoffered=True))  # not offered
         text = err(await call(me, "claim_board", board=TT_CHIP, purpose="chip test"))
-        assert f"{TT_PI} is claimed by you:2@host" in text
+        assert f"{TT_PI} is claimed by {W('you:2@host')}" in text
 
 
 async def test_board_status_of_a_tinytapeout_board_names_its_pi(stack):
