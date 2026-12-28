@@ -406,7 +406,11 @@ def bloated_switches(n_issues, text_len):
     data = switches()
     for s in data:
         s["known_issues"] = [
-            {"text": "t" * text_len, "issue": f"poe #{i}", "url": f"https://github.com/x/y/issues/{i}"}
+            {
+                "text": "t" * text_len,
+                "issue": f"poe #{i}",
+                "url": f"https://github.com/fpgas-online/fpgas.online-poe/issues/{i}",
+            }
             for i in range(n_issues)
         ]
     return data
@@ -416,7 +420,10 @@ def test_switch_ports_shortens_known_issues_to_show_a_port(monkeypatch):
     monkeypatch.setattr(fleet, "LIMIT", 2500)
     r = fleet.switch_ports(bloated_switches(4, 400), HOSTNAMES)
     assert size(r) <= 2500 and len(r["ports"]) >= 1 and r["next"] == len(r["ports"])
-    assert r["switches"][0]["known_issues"][0] == {"issue": "poe #0", "url": "https://github.com/x/y/issues/0"}
+    assert r["switches"][0]["known_issues"][0] == {
+        "issue": "poe #0",
+        "url": "https://github.com/fpgas-online/fpgas.online-poe/issues/0",
+    }
     assert "known issues" in r["note"]
     assert f"offset={r['next']}" in r["more"] and "offset=0" not in r["more"]
 
@@ -534,18 +541,30 @@ def test_every_string_of_machine_json_comes_back_only_inside_the_wrapper():
     assert carries_marker(r) and marker_only_wrapped(r)
 
 
-def test_a_field_the_site_adds_later_is_wrapped():
+def test_a_field_the_site_adds_later_is_wrapped_with_its_name():
     data = machine()
     data["machine"]["something_new"] = "plain words"
-    data["network"]["something_new"] = {"deeper": "plain words", "count": 3}
-    data["labels"]["oddly keyed"] = {"Not A Name": "plain words"}
+    data["network"]["lease"]["chosen_by_a_pi"] = 7  # a lease's extra keys are the Pi's
+    data["labels"]["Not A Name"] = {"deeper": "plain words"}
     r = fleet.details(data, ALL, HOSTNAMES)
-    assert r["machine"]["something_new"] == W("plain words")
-    assert r["network"]["something_new"] == {"deeper": W("plain words"), "count": 3}
-    assert r["labels"] == W(json.dumps(data["labels"], separators=(",", ":"), ensure_ascii=False))  # wrapped whole
-    data["labels"]["oddly keyed"] = {"Not A Name": MARKER}
+    assert "something_new" not in r["machine"]
+    assert r["machine"][fleet.UNCHECKED] == W('{"something_new":"plain words"}')
+    assert r["network"]["lease"][fleet.UNCHECKED] == W('{"chosen_by_a_pi":7}')
+    assert r["labels"][fleet.UNCHECKED] == W('{"Not A Name":{"deeper":"plain words"}}')
+    assert r["network"]["lease"]["server"] == "192.0.2.1"  # the known keys beside them are as before
+    data["network"]["default_routes"][0] = {MARKER: MARKER}
     r = fleet.details(data, ALL, HOSTNAMES)
     assert carries_marker(r) and marker_only_wrapped(r)
+
+
+def test_a_switch_summary_is_guarded_too():
+    data = switches()
+    data[0] |= {"status": "answering (" + MARKER + ")", "name": MARKER, "model": "GSM 7252"}
+    data[0]["known_issues"][0]["text"] = MARKER
+    s = fleet.switch_ports(data, HOSTNAMES)["switches"][0]
+    assert s["status"] == W("answering (" + MARKER + ")") and s["name"] == W(MARKER) and s["model"] == W("GSM 7252")
+    assert s["known_issues"][0]["text"] == W(MARKER) and s["known_issues"][0]["issue"] == "poe #16"
+    assert fleet.switch_ports(switches(), HOSTNAMES)["switches"][0]["status"] == "answering"
 
 
 @pytest.mark.parametrize(

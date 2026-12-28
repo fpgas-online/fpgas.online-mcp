@@ -86,7 +86,11 @@ _MAC = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
 _PAGE = re.compile(r"https://(welland|ps1|tinytapeout)\.fpgas\.online/[A-Za-z0-9/_.-]{0,200}")
 _SWITCH_PORT = re.compile(r"sw\d{1,2} p\d{1,2}")  # machine.port, "sw1 p2"
 _SPEED = re.compile(r"\d{1,6}[KMG]?")
-_KEY = re.compile(r"[a-z][a-z0-9_]{0,40}")  # a dict whose keys are not all like this is wrapped whole
+_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+_ISSUE = re.compile(r"[a-z][a-z.-]{0,30} #\d{1,6}")  # a known issue's name, "poe #16"
+_ISSUE_URL = re.compile(r"https://github\.com/fpgas-online/[A-Za-z0-9._-]{1,60}/issues/\d{1,6}")
+_SWITCH_NAME = re.compile(r"sw-[a-z0-9-]{1,60}")
+_SWITCH_MODEL = re.compile(r"[a-z0-9]{1,20}")
 
 
 def _is(pattern: re.Pattern) -> Callable[[str], bool]:
@@ -114,6 +118,7 @@ def _host_or_serial(s: str) -> bool:
 _TIMES = (
     "generated_at", "as_of", "first_seen", "last_seen", "checked", "changed", "recorded", "last_ack", "expires",
     "acked_at", "since", "receiving_since", "port_seen_at", "until", "at", "ts", "read_at", "lease_at", "netboot_at",
+    "leased_at", "built",
 )  # fmt: skip
 FORMS: dict[str, Callable[[str], bool]] = {
     **{k: _is(_TIME) for k in _TIMES},
@@ -147,14 +152,42 @@ FORMS: dict[str, Callable[[str], bool]] = {
     "watts": _is(_NUMBER),
     "rx_errors": _is(_DIGITS),
     "tx_errors": _is(_DIGITS),
+    "commit": _is(_COMMIT),
+    "issue": _is(_ISSUE),
+    "url": _is(_ISSUE_URL),  # a known issue's
+    "name": _is(_SWITCH_NAME),  # a switch's
+    "model": _is(_SWITCH_MODEL),  # a switch's; a Pi's model is text it reports and fails this form
+    "status": _one_of("answering", "not answering"),  # a switch's (site views/switches.py _status)
 }
+
+# The keys of the site's machine.json, registry.json and switches.json that the tools pass on, and the tools' own
+# (site views/machine.py, views/switches.py, rootbuild.py, network.py at site main 4da018b). A key not here is a
+# name the site added later or one a Pi chose (the extra keys of a lease or a route): it and its value go,
+# wrapped together, into "unchecked_fields", so no such name reaches an agent unwrapped.
+KNOWN_KEYS = frozenset(FORMS) | frozenset(PORT_COLUMNS) | frozenset(PORT_DETAIL) | frozenset(SWITCH_KEYS) | {
+    # machine
+    "label", "model_full", "registered_model", "memory", "port_note", "condition_reason", "offered",
+    "offered_reason", "held", "by", "why", "board", "online", "uptime_s", "start", "reason", "rsts", "setup_port",
+    "cameras", "site_power_cycle", "result", "root", "image", "error",
+    # network
+    "interface", "last_ack_source", "current_boot", "addresses", "prefixlen", "valid_lifetime_s",
+    "preferred_lifetime_s", "default_routes", "metric", "protocol", "lease", "lifetime_s",
+    # labels
+    "missing", "field", "sent_by", "sent_by_title", "unread", "notes", "refusals", "kind", "text", "images", "title",
+    "png", "pdf", "label_input",
+    # console, beside its lines
+    "count", "partial", "receiver_late", "not_set_up",
+    # the tools' own: a port's detail, its boot record, a switch's summary
+    "macs_total", "lease_ago", "netboot_file", "kernel_sent", "words",
+}  # fmt: skip
+UNCHECKED = "unchecked_fields"
 
 
 def guard(value: Any, key: str | None = None, whole: tuple[str, ...] = ()) -> Any:
     """value as an agent may see it: every string wrapped as untrusted unless its key's form (FORMS) holds.
 
-    Lists take their key's form for each item; a dict is guarded key by key, or wrapped whole (as compact JSON)
-    when one of its keys is not a plain name; a key in `whole` is wrapped whole whatever it holds."""
+    Lists take their key's form for each item; a dict is guarded key by key, its keys not in KNOWN_KEYS wrapped
+    together with their values under UNCHECKED; a key in `whole` is wrapped whole whatever it holds."""
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
@@ -162,11 +195,16 @@ def guard(value: Any, key: str | None = None, whole: tuple[str, ...] = ()) -> An
         return value if value == "" or (form is not None and form(value)) else wrap_untrusted(value)
     if isinstance(value, list):
         return [guard(v, key) for v in value]
-    if isinstance(value, dict) and all(isinstance(k, str) and _KEY.fullmatch(k) for k in value):
-        return {
+    if isinstance(value, dict):
+        out = {
             k: wrap_untrusted(v if isinstance(v, str) else _compact(v)) if k in whole and v is not None else guard(v, k)
             for k, v in value.items()
+            if k in KNOWN_KEYS
         }
+        unknown = {str(k): v for k, v in value.items() if k not in KNOWN_KEYS}
+        if unknown:
+            out[UNCHECKED] = wrap_untrusted(_compact(unknown))
+        return out
     return wrap_untrusted(_compact(value))
 
 
@@ -551,9 +589,9 @@ def switch_ports(
             mine.append([view.get(c) for c in PORT_COLUMNS])
         rows += mine
         if mine or (target is None and port is None and not problems and not unregistered):
-            used.append({k: s.get(k) for k in SWITCH_KEYS})
+            used.append(guard({k: s.get(k) for k in SWITCH_KEYS}))
     if not used:
-        used = [{k: s.get(k) for k in SWITCH_KEYS} for s in chosen]
+        used = [guard({k: s.get(k) for k in SWITCH_KEYS}) for s in chosen]
     rest = rows[offset:]
     asked = len(rest) if limit is None else min(limit, len(rest))
     level = 0  # how far the switch summaries are shortened (_summaries)
