@@ -1188,3 +1188,12 @@ async def test_fleet_details_and_switch_ports_pass_on_no_unchecked_text(stack, m
         except ValueError:
             body = text
         assert not strings_with_marker_outside(body), (name, strings_with_marker_outside(body), text[:400])
+
+
+async def test_a_sites_error_before_a_port_cycle_comes_back_wrapped(stack):
+    stack.site.override[("welland.fpgas.online", "/management/switches.json")] = httpx.Response(
+        503, json={"error": MARKER}
+    )
+    async with stack.session() as c:
+        text = err(await call(c, "cycle_port", switch=1, port=1, purpose="t", override_reason="the user said so"))
+    assert MARKER in text and marker_only_wrapped(text), text

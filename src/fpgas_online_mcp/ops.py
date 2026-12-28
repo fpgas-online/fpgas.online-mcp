@@ -895,7 +895,8 @@ async def op_cycle_port(state: State, args: dict, conn: Conn) -> dict:
         raise BrokerError("port_refused", str(e)) from e
     except SiteError as e:
         raise BrokerError(
-            "site_unavailable", f"nothing was sent to the switch: {e}; the port's state must be read first"
+            "site_unavailable",
+            f"nothing was sent to the switch: {wrap_untrusted(str(e))}; the port's state must be read first",
         ) from e
     finally:
         state.ports_cycling.discard((switch, port))
