@@ -379,6 +379,16 @@ def _section(name: str, data: dict, names: dict[str, str], offset: int, limit: i
     return _Section(name, value)
 
 
+def _safe_page(page: Any, serial: Any) -> str:
+    """The page to name in the tool's own words: the site's, if it has the form of a page of ours, else the one
+    the serial gives, else the fleet list."""
+    if isinstance(page, str) and _PAGE.fullmatch(page):
+        return page
+    if isinstance(serial, str) and _SERIAL.fullmatch(serial):
+        return PAGE_URL.format(serial=serial)
+    return PAGE_URL.format(serial="").rstrip("/") + "/"
+
+
 def details(
     data: dict,
     sections: list[str],
@@ -396,8 +406,8 @@ def details(
     """
     limit = DEFAULT_LIMIT if limit is None else limit
     serial = data.get("serial")
-    page = data.get("page") or PAGE_URL.format(serial=serial)
-    head = {**(head or {}), **guard({"serial": serial, "page": page})}
+    head = {**(head or {}), **guard({"serial": serial, "page": data.get("page") or PAGE_URL.format(serial=serial)})}
+    page = _safe_page(data.get("page"), serial)  # the tool's own notes name it unwrapped
     if data.get("generated_at"):
         head["as_of"] = guard(data["generated_at"], "as_of")
     unavailable = [s for s in sections if s in (data.get("unavailable") or [])]
