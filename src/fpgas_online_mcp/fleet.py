@@ -86,7 +86,6 @@ _MAC = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
 _PAGE = re.compile(r"https://(welland|ps1|tinytapeout)\.fpgas\.online/[A-Za-z0-9/_.-]{0,200}")
 _SWITCH_PORT = re.compile(r"sw\d{1,2} p\d{1,2}")  # machine.port, "sw1 p2"
 _SPEED = re.compile(r"\d{1,6}[KMG]?")
-_CLS = re.compile(r"[a-z][a-z0-9 -]{0,60}")  # a page's CSS classes, "mgmt-poe-on"
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,40}")  # a dict whose keys are not all like this is wrapped whole
 
 
@@ -99,6 +98,8 @@ def _one_of(*words: str) -> Callable[[str], bool]:
 
 
 def _is_ip(s: str) -> bool:
+    if "%" in s:  # an IPv6 scope id is any text after the "%": ipaddress accepts "fe80::1%any words"
+        return False
     try:
         ipaddress.ip_address(s)
     except ValueError:
@@ -149,9 +150,6 @@ FORMS: dict[str, Callable[[str], bool]] = {
 }
 
 
-_SUFFIX_FORMS: dict[str, Callable[[str], bool]] = {"cls": _is(_CLS), "sort": _is(_NUMBER)}  # badge_cls, hw_sort
-
-
 def guard(value: Any, key: str | None = None, whole: tuple[str, ...] = ()) -> Any:
     """value as an agent may see it: every string wrapped as untrusted unless its key's form (FORMS) holds.
 
@@ -160,7 +158,7 @@ def guard(value: Any, key: str | None = None, whole: tuple[str, ...] = ()) -> An
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        form = FORMS.get(key or "") or _SUFFIX_FORMS.get((key or "").rpartition("_")[2])
+        form = FORMS.get(key or "")
         return value if value == "" or (form is not None and form(value)) else wrap_untrusted(value)
     if isinstance(value, list):
         return [guard(v, key) for v in value]
