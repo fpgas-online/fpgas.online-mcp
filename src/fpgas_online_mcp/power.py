@@ -23,6 +23,7 @@ from .boards import Board, BoardId, host_changed, switch_port, tt_host_of, tt_sw
 from .claims import Claim
 from .sites import SiteError
 from .ssh import RUN_SLACK_S, clean_text
+from .untrusted import wrap_untrusted
 
 POLL_S = 10.0
 GIVE_UP_S = 300.0
@@ -150,7 +151,7 @@ async def _toggle_args(board: Board, sites) -> tuple[str, int | None, BoardId | 
     if board.site in ("welland", "ps1"):
         target = switch_port(board.site, board.name)
         if target is None:
-            return f"cannot work out the switch port from the name {board.name!r}"
+            return f"cannot work out the switch port from the name of {board.id}"
         return str(target[0]), target[1], board.id
     page = await sites.board_page("tinytapeout", board.name, live=True)
     if not page.tt_port or not page.tt_switch:
@@ -210,14 +211,14 @@ async def power_cycle(
         )
     if on_override:
         reason = " ".join(clean_text(claim.override_reason).split())[:MAX_REASON_LEN]
-        steps.append(f"in-use check: unknown; going ahead on the claim's override ({reason})")
+        steps.append(f"in-use check: unknown; going ahead on the claim's override ({wrap_untrusted(reason)})")
     else:
         steps.append("in-use check: idle")
 
     try:
         target = await _toggle_args(board, sites)
     except SiteError as e:
-        return _refuse(f"not cycling: {e}", steps)
+        return _refuse(f"not cycling: {wrap_untrusted(str(e))}", steps)  # the site's words
     if isinstance(target, str):
         return _refuse(f"not cycling: {target}", steps)
     port, switch, master = target
@@ -264,7 +265,7 @@ async def power_cycle(
         result = await sites.toggle(board.site, port, switch)
     except SiteError as e:
         # The POST may have reached the switch (a read timeout, say): never retry, watch the board.
-        toggle_lost = str(e)
+        toggle_lost = wrap_untrusted(str(e))  # the site's words
         steps.append("toggle response lost")
     else:
         steps.append(f"toggled at +{clock() - t_toggle:.1f} s")
@@ -277,7 +278,7 @@ async def power_cycle(
         if not 200 <= result.status < 300:
             error = result.body.get("error") if isinstance(result.body, dict) else None
             text = str(error)[:MAX_ERROR_LEN] if error else "no message"
-            return _refuse(f"the site refused the toggle (HTTP {result.status}): {text}", steps)
+            return _refuse(f"the site refused the toggle (HTTP {result.status}): {wrap_untrusted(text)}", steps)
 
     answered_same = False
     while True:

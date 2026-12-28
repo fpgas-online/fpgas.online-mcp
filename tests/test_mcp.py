@@ -33,6 +33,7 @@ from fpgas_online_mcp.inuse import Verdict
 from fpgas_online_mcp.power import CycleResult
 from fpgas_online_mcp.sites import SiteClient
 from fpgas_online_mcp.ssh import SshManager
+from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
 HERE = Path(__file__).parent
 REPO_TMP = TEST_TMP
@@ -248,7 +249,7 @@ async def test_cycle_port_stops_for_a_claim_taken_during_the_check(stack):
         # a second call for the same port is refused while the first one watches it, another port is not
         assert "another call" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
         ok(await call(other, "claim_board", board=TT_CHIP, purpose="theirs"))  # the board's Pi is on 2/11
-        assert "claimed by other@host" in cycle.should_stop()
+        assert f"claimed by {W('other@host')}" in cycle.should_stop()
         cycle.gate.set()
         ok(await t)
         assert "claimed by" in err(await call(c, "cycle_port", switch=2, port=11, purpose="t"))
@@ -272,7 +273,7 @@ async def test_cycle_port_refuses_the_port_of_a_claimed_board(stack):
     async with stack.session("other@host") as other, stack.session() as c:
         ok(await call(other, "claim_board", board=WELLAND, purpose="theirs"))
         text = err(await call(c, "cycle_port", switch=1, port=2, purpose="t"))
-        assert "claimed by other@host" in text and "theirs" in text
+        assert f"claimed by {W('other@host')}" in text and "theirs" in text
         assert stack.site.count("/management/switches.json") == 0  # before anything is read
 
 
@@ -384,7 +385,7 @@ async def test_board_status(stack):
         assert "list_boards" in err(await call(c, "board_status", board="welland:no-such-host"))
         text = err(await call(c, "board_status", board="ps1:pi99"))  # a ps1 name the site does not list now
         assert "not offered by ps1 right now" in text and "no such board" not in text
-        assert "no such board" in err(await call(c, "board_status", board="ps1:raspberry"))
+        assert "is not a ps1 board name" in err(await call(c, "board_status", board="ps1:raspberry"))
 
 
 # --- claims --------------------------------------------------------------------------------------
@@ -420,21 +421,22 @@ async def test_claim_refused_when_in_use_then_override(stack):
         assert f"{UNTRUSTED}board says: tmux client" in text
         assert stack.state.claims.for_board(WELLAND) is None
         claim = ok(await call(c, "claim_board", board=WELLAND, purpose="blink", override_reason="Tim said so"))
-        assert claim["override_reason"] == "Tim said so" and claim["in_use"]["verdict"] == "in use"
+        assert claim["override_reason"] == W("Tim said so") and claim["in_use"]["verdict"] == "in use"
         assert stack.state.claims.get(claim["claim_id"]).verdict_at_claim == "in use"
     async with stack.session("other:2@host") as other:
         listed = ok(await call(other, "list_boards", site="welland"))
         mine = listed["claims"][WELLAND]
-        assert mine["override_reason"] == "Tim said so"
+        assert mine["override_reason"] == W("Tim said so")
 
 
 async def test_claim_conflict_and_claim_id_visibility(stack):
     async with stack.session("me:1@host") as me, stack.session("you:2@host") as you:
         claim = ok(await call(me, "claim_board", board=WELLAND, purpose="blink", minutes=45))
-        assert claim["claim_id"].startswith("c-") and claim["holder"] == "me:1@host"
+        assert claim["claim_id"].startswith("c-") and claim["holder"] == W("me:1@host")
         assert claim["in_use"]["verdict"] == "idle"
         text = err(await call(you, "claim_board", board=WELLAND, purpose="mine"))
-        assert "claimed by me:1@host until" in text and "UTC (blink)" in text and "pick another board" in text
+        assert f"claimed by {W('me:1@host')} until" in text and f"UTC ({W('blink')})" in text
+        assert "pick another board" in text
         assert "Never pass another holder's claim_id" in text
 
         seen_by_me = ok(await call(me, "board_status", board=WELLAND, check_use=False))["board"]["claim"]
@@ -442,7 +444,7 @@ async def test_claim_conflict_and_claim_id_visibility(stack):
         assert seen_by_me["claim_id"] == claim["claim_id"] and seen_by_me["yours"] is True
         # the id is the authority and is shown to everyone; only the holder is told it is theirs
         assert seen_by_you["claim_id"] == claim["claim_id"] and "yours" not in seen_by_you
-        assert seen_by_you["holder"] == "me:1@host"
+        assert seen_by_you["holder"] == W("me:1@host")
         assert seen_by_you["holder_connected"] is True
         listed = ok(await call(you, "list_boards", site="welland"))
         listed_claim = listed["claims"][WELLAND]
@@ -552,7 +554,7 @@ async def test_holder_disconnected_after_front_end_closes(stack):
     await asyncio.sleep(0.1)
     async with stack.session("other:2@host") as other:
         claim = ok(await call(other, "board_status", board=WELLAND, check_use=False))["board"]["claim"]
-    assert claim["holder"] == "gone:1@host" and claim["holder_connected"] is False
+    assert claim["holder"] == W("gone:1@host") and claim["holder_connected"] is False
 
 
 # --- connect / run / power_cycle -----------------------------------------------------------------
@@ -623,7 +625,7 @@ async def test_restart_passes_claim_id(stack):
         claim_id = ok(await call(first, "claim_board", board=WELLAND, purpose="long job"))["claim_id"]
     # a new front end (after /mcp reconnect) has a new pid, so a new holder label and no memory
     async with stack.session("tt:2@host") as second:
-        assert "claimed by tt:1@host" in err(await call(second, "run", board=WELLAND, command="echo x"))
+        assert f"claimed by {W('tt:1@host')}" in err(await call(second, "run", board=WELLAND, command="echo x"))
         result = await call(second, "run", board=WELLAND, command="echo again", claim_id=claim_id)
         assert not result.is_error and "again" in text_of(result, 8192)
         assert "not a live claim" in err(await call(second, "run", board="ps1:pi3", command="x", claim_id=claim_id))
@@ -679,12 +681,12 @@ async def test_tinytapeout_board_and_its_pi_exclude_each_other(stack):
         assert stack.state.claims.for_board(TT_CHIP).host == TT_PI
         checks = len(stack.inuse.calls)
         text = err(await call(you, "claim_board", board=TT_PI, purpose="blink"))
-        assert f"{TT_CHIP} is claimed by me:1@host" in text and f"same Pi ({TT_PI})" in text
+        assert f"{TT_CHIP} is claimed by {W('me:1@host')}" in text and f"same Pi ({TT_PI})" in text
         assert len(stack.inuse.calls) == checks  # refused before the slow in-use check
         ok(await call(me, "release_board", claim_id=claim["claim_id"]))
         ok(await call(you, "claim_board", board=TT_PI, purpose="blink", allow_unoffered=True))  # not offered
         text = err(await call(me, "claim_board", board=TT_CHIP, purpose="chip test"))
-        assert f"{TT_PI} is claimed by you:2@host" in text
+        assert f"{TT_PI} is claimed by {W('you:2@host')}" in text
 
 
 async def test_board_status_of_a_tinytapeout_board_names_its_pi(stack):
@@ -1134,14 +1136,16 @@ async def test_a_sites_error_in_fleet_details_and_switch_ports_comes_back_wrappe
             assert MARKER in text and marker_only_wrapped(text), text
 
 
-def mark_unchecked(obj, key=None):
+def mark_unchecked(obj, key=None, extra_keys=False):
     """obj with every string that the tools do not pass on as checked (fleet.FORMS) made MARKER: the site's free
     text, and any string of the wrong form. What the tools return then holds MARKER only inside wrappers, unless
-    a tool passes on a string it did not check."""
+    a tool passes on a string it did not check. With extra_keys every object also gets a key MARKER: a name the site
+    adds later, or one a Pi chose."""
     if isinstance(obj, dict):
-        return {k: mark_unchecked(v, k) for k, v in obj.items()}
+        marked = {k: mark_unchecked(v, k, extra_keys) for k, v in obj.items()}
+        return marked | {MARKER: MARKER} if extra_keys else marked
     if isinstance(obj, list):
-        return [mark_unchecked(v, key) for v in obj]
+        return [mark_unchecked(v, key, extra_keys) for v in obj]
     if not isinstance(obj, str) or obj == "":
         return obj
     form = fleet.FORMS.get(key or "")
@@ -1149,28 +1153,71 @@ def mark_unchecked(obj, key=None):
 
 
 def strings_with_marker_outside(obj, path="") -> list[str]:
+    """The paths of every string, and every object key, that holds MARKER outside a wrapper."""
     if isinstance(obj, dict):
-        return [p for k, v in obj.items() for p in strings_with_marker_outside(v, f"{path}.{k}")]
+        keys = [f"{path}.<key {k!r}>" for k in obj if not marker_only_wrapped(str(k))]
+        return keys + [p for k, v in obj.items() for p in strings_with_marker_outside(v, f"{path}.{k}")]
     if isinstance(obj, list):
         return [p for i, v in enumerate(obj) for p in strings_with_marker_outside(v, f"{path}[{i}]")]
     return [path] if isinstance(obj, str) and not marker_only_wrapped(obj) else []
 
 
-async def test_fleet_details_and_switch_ports_pass_on_no_unchecked_text(stack, monkeypatch):
-    """Every string of machine.json, registry.json and switches.json that is not of a checked form is made MARKER;
-    no tool answer may then hold MARKER outside a wrapper. A field the site adds is covered without a change here."""
+OTHERS = "welland:pi-sw2-p41"  # offered; another session claims it in the test below
+HELD = "pi-sw2-p42"  # offered; held in the test below
+
+
+async def test_no_tool_passes_on_unchecked_text(stack, monkeypatch):
+    """Every tool, called on data in which every string that is not of a checked form is MARKER: the site's pages
+    (machine.json, registry.json, switches.json, a Tiny Tapeout board's status and the site's list of boards, every
+    object with a key MARKER too), another session's claim (its holder, purpose and override reason), a hold, the
+    in-use signals and a command's output. No answer may hold MARKER outside a wrapper, in a string or a key. A field
+    the site adds is covered without a change here. Not covered here: what the real power cycle and in-use check
+    write (the stack fakes them; test_power and test_inuse test those)."""
     for path, name in (
         (MACHINE_PATH, "welland_machine.json"),
         (("welland.fpgas.online", "/fleet/00000000665fad00/machine.json"), "welland_machine_tt.json"),
         (("welland.fpgas.online", "/management/switches.json"), "welland_switches_full.json"),
-        (("welland.fpgas.online", "/fleet/registry.json"), "welland_registry.json"),
+        (("tinytapeout.fpgas.online", "/board/tt-ab2a48a7ee008dd9/status.json"), "tt_status_reachable.json"),
     ):
-        data = mark_unchecked(json.loads((FIX / name).read_text()))
+        data = mark_unchecked(json.loads((FIX / name).read_text()), extra_keys=True)
         stack.site.override[path] = httpx.Response(200, json=data)
+    registry = mark_unchecked(json.loads((FIX / "welland_registry.json").read_text()), extra_keys=True)
+    machines = registry["machines"]
+    odd = json.loads(json.dumps(next(m for m in machines if m["hostname"] == "pi-sw1-p10")))
+    machines.append(odd | {"hostname": MARKER, "serial": "0000000012345678"})  # a name of no form
+    held = next(m for m in machines if m["hostname"] == HELD)
+    held["held"] = {"board": MARKER, "until": "2026-12-30T10:00:00+00:00", "since": MARKER, "by": MARKER, "why": MARKER}
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+    home = (FIX / "tt_home.html").read_text().replace("</body>", f'<a href="/board/{MARKER}/">x</a></body>')
+    stack.site.override[("tinytapeout.fpgas.online", "/")] = httpx.Response(200, text=home)
     read_ms = min(s["read_from_ms"] for s in json.loads((FIX / "welland_switches_full.json").read_text())["switches"])
     monkeypatch.setattr(port_cycle, "wall_s", lambda: read_ms / 1000 + 1)
+    async with stack.session(holder=MARKER) as other:
+        theirs = await call(other, "claim_board", board=OTHERS, purpose=MARKER, override_reason=MARKER)
+        ok(theirs)
+    stack.inuse.verdict = Verdict("idle", [MARKER], "2026-11-26T12:00:00Z")
+    sw, port = (int(x) for x in OTHERS.removeprefix("welland:pi-sw").split("-p"))
     async with stack.session() as c:
+        claimed = await call(c, "claim_board", board=WELLAND, purpose=MARKER, override_reason=MARKER)
+        mine = ok(claimed)
         answers = {
+            "guide": await call(c, "guide"),
+            "claim_board": claimed,
+            "claim_board, another session's own": theirs,
+            "list_boards": await call(c, "list_boards"),
+            "board_status": await call(c, "board_status", board=WELLAND),
+            "board_status, a held Pi": await call(c, "board_status", board=f"welland:{HELD}"),
+            "board_status, the other's": await call(c, "board_status", board=OTHERS),
+            "board_status, a Tiny Tapeout board": await call(c, "board_status", board=TT_CHIP),
+            "board_status, a name of no form": await call(c, "board_status", board=f"welland:{MARKER}"),
+            "claim_board, a claimed board": await call(c, "claim_board", board=OTHERS, purpose="t"),
+            "claim_board, a held Pi": await call(c, "claim_board", board=f"welland:{HELD}", purpose="t"),
+            "connect": await call(c, "connect", board=WELLAND),
+            "connect, a claimed board": await call(c, "connect", board=OTHERS),
+            "run": await call(c, "run", board=WELLAND, command=f"echo '{MARKER}'"),
+            "run, a claimed board": await call(c, "run", board=OTHERS, command="true"),
+            "power_cycle, a claimed board": await call(c, "power_cycle", board=OTHERS),
+            "power_cycle": await call(c, "power_cycle", board=WELLAND),
             "fleet_details": await call(c, "fleet_details", board=WELLAND, sections=["all"]),
             "fleet_details of a Tiny Tapeout board": await call(c, "fleet_details", board=TT_CHIP),
             "switch_ports": await call(c, "switch_ports"),
@@ -1178,16 +1225,24 @@ async def test_fleet_details_and_switch_ports_pass_on_no_unchecked_text(stack, m
             "switch_ports, a board": await call(c, "switch_ports", board=WELLAND),
             "switch_ports, no such switch": await call(c, "switch_ports", switch=9),
             "cycle_port, refused": await call(c, "cycle_port", switch=1, port=2, purpose="t", override_reason="y"),
+            "cycle_port, a claimed board's port": await call(
+                c, "cycle_port", switch=sw, port=port, purpose="t", override_reason="y"
+            ),
+            "release_board": await call(c, "release_board", claim_id=mine["claim_id"]),
         }
+    assert {name.partition(",")[0].split(" of ")[0] for name in answers} == TOOLS
+    outside = {}
     for name, result in answers.items():
         text = text_of(result, 8192)
-        if "," not in name:  # the plain answers succeed and carry the marked text
-            assert not result.is_error and MARKER in text, (name, text[:400])
+        if name in ("list_boards", "board_status", "fleet_details", "switch_ports", "run"):
+            assert not result.is_error and MARKER in text, (name, text[:400])  # the marked text reached them
         try:
             body = json.loads(text)
         except ValueError:
             body = text
-        assert not strings_with_marker_outside(body), (name, strings_with_marker_outside(body), text[:400])
+        if paths := strings_with_marker_outside(body):
+            outside[name] = paths[:6]
+    assert not outside, "MARKER outside a wrapper in:\n" + "\n".join(f"{k}: {v}" for k, v in sorted(outside.items()))
 
 
 async def test_a_sites_error_before_a_port_cycle_comes_back_wrapped(stack):

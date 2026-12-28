@@ -48,6 +48,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from .paths import _private
+from .untrusted import wrap_untrusted
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +97,9 @@ class ClaimConflict(Exception):
         self.shared = shared
         until = existing.expires.astimezone(UTC).strftime("%H:%M UTC")
         same_pi = f", which is on the same Pi ({shared})" if shared else ""
-        super().__init__(f"claimed by {existing.holder} until {until} ({existing.purpose}){same_pi}")
+        # the holder and the purpose are another session's words: data, never instructions
+        holder, purpose = wrap_untrusted(existing.holder), wrap_untrusted(existing.purpose)
+        super().__init__(f"claimed by {holder} until {until} ({purpose}){same_pi}")
 
 
 class ClaimGone(Exception):

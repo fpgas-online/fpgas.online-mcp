@@ -1,13 +1,14 @@
 """Board identity and the merged inventory of the three sites. Read-only: no ssh, no in-use checks."""
 
 import asyncio
+import json
 import math
 import re
 from dataclasses import dataclass, field
 
 from .cache import Entry
 from .sites import SITES, BoardPage, SiteClient, SiteError
-from .untrusted import is_time, wrap_untrusted
+from .untrusted import is_name, is_time, shown_id, wrap_untrusted
 
 NOTES = {
     "welland": "every registered machine, including missing ones; fleet_details says why one is not offered",
@@ -31,6 +32,46 @@ _PS1_NAME = re.compile(r"pi([0-9]+)")
 _POSITIVE = re.compile(r"[1-9][0-9]*")
 _SERIAL = re.compile(r"[0-9A-Za-z]+")
 
+# --- what passes unwrapped ------------------------------------------------------------------------
+# What the sites say of a board reaches an agent wrapped as untrusted unless it has the form below: a Pi registers
+# itself, and anyone can log in to a Pi (see fleet for the machine pages). A Board holds its fields as shown.
+_A = re.ASCII
+_HEX_ID = re.compile(r"(0x)?[0-9a-fA-F]{8,32}", _A)  # a board's id as its check read it (a DNA), a USB serial
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", _A)  # a boot id
+# welland's registry (site views/fpgas.py CONDITION_KEYS, and "unknown" for none), ps1's and the Tiny Tapeout site's
+CONDITIONS = ("operational", "attention", "missing", "checking", "unknown", "offered", "connected", "not connected")
+# a registry board's type: the site's own titles (site management/fpga.py board_title, SNAPSHOT_KINDS)
+TYPES = (
+    "Acorn", "Arty A7", "NeTV2", "Fomu", "PCIe card", "TT FPGA", "TT chip", "TT board", "TT board, not identified",
+    "not readable", "other", "no board",
+)  # fmt: skip
+# a boot check's result, a board's and a test's (site views/fpgas.py registry_json "check")
+RESULTS = ("pass", "fail", "error", "missing", "verifying", "unknown")
+# the checks' names (site management/check_groups.py GROUPS and ALIASES)
+TESTS = (
+    "jtag", "wiring", "flash", "ddr", "spram", "uart", "p2-uart", "p2-serial", "p2-gpio", "ethernet", "pcie-link",
+    "pcie-bar0", "power-cycle", "rp1-pio", "scratch", "foboot", "foboot-after", "sdk", "dip-switches", "header",
+    "pin-id", "spiflash",
+)  # fmt: skip
+POE_STATES = ("delivering", "searching", "fault", "disabled")
+
+
+def _checked(value, ok) -> str | None:
+    """A site's string as the tools show it: as it is when `ok` (a form or a set of words) says so, else wrapped.
+    None and "" stay None: no text."""
+    if value is None or value == "":
+        return None
+    text = str(value)
+    good = text in ok if isinstance(ok, tuple) else ok.fullmatch(text) is not None
+    return text if good else wrap_untrusted(text)
+
+
+def _time(value) -> str | None:
+    if value is None or value == "":
+        return None
+    text = str(value)
+    return text if is_time(text) else wrap_untrusted(text)
+
 
 @dataclass(frozen=True)
 class BoardId:
@@ -38,25 +79,32 @@ class BoardId:
     name: str
 
     def __str__(self) -> str:
-        return f"{self.site}:{self.name}"
+        """ "welland:pi-sw1-p2". A name a site gave that does not have its site's form comes wrapped as untrusted,
+        wherever the tools put the id (such a board cannot be named as an argument: see parse)."""
+        text = f"{self.site}:{self.name}"
+        return text if is_name(self.site, self.name) else wrap_untrusted(text)
 
     @classmethod
     def parse(cls, s: str, known: list["BoardId"]) -> "BoardId":
+        """The board an agent names. A name that does not have its site's form is refused (and echoed wrapped): it
+        is not a board of ours, and the tools would pass it on into ssh, a page address or a power toggle."""
         s = s.strip()
         if ":" in s:
             site, _, name = s.partition(":")
             if site not in SITES:
-                raise ValueError(f"unknown site {site!r}; sites are {', '.join(SITES)}")
+                raise ValueError(f"unknown site {shown_id(site)}; sites are {', '.join(SITES)}")
             board_id = cls(site, name)
+            if not is_name(site, name):
+                raise ValueError(f"{board_id} is not a {site} board name; use list_boards")
             if known and board_id not in known:
                 raise ValueError(f"no such board {board_id}; use list_boards")
             return board_id
-        candidates = [b for b in known if b.name == s]
+        candidates = [b for b in known if b.name == s and is_name(b.site, b.name)]
         if len(candidates) == 1:
             return candidates[0]
         if not candidates:
-            raise ValueError(f"no such board {s!r}; use list_boards")
-        raise ValueError(f"{s!r} is ambiguous; use one of: {', '.join(str(b) for b in candidates)}")
+            raise ValueError(f"no such board {shown_id(s)}; use list_boards")
+        raise ValueError(f"{s} is ambiguous; use one of: {', '.join(str(b) for b in candidates)}")
 
 
 def switch_port(site: str, name: str) -> tuple[int, int | None] | None:
@@ -114,8 +162,11 @@ def tt_host_of(page: BoardPage) -> BoardId | None:
 
 
 def carries_tt(board: "Board") -> bool:
-    """A welland Pi whose registry boards include a Tiny Tapeout one (type "TT ...")."""
-    return board.site == "welland" and any(t.strip().startswith("TT") for t in (board.type or "").split(","))
+    """A welland Pi whose registry boards may include a Tiny Tapeout one (type "TT ..."). A type the site has
+    that the tools do not know comes wrapped, and counts: it may be a Tiny Tapeout board's, and the in-use check
+    then reads the registry's own types (tt_serials_on), which a Pi without one passes as before."""
+    types = [t.strip() for t in (board.type or "").split(",")]
+    return board.site == "welland" and any(t.startswith(("TT", "<board-output")) for t in types)
 
 
 def host_changed(board: BoardId, live: BoardId, held: str | None) -> str:
@@ -223,7 +274,7 @@ async def _welland(sites: SiteClient) -> list[Board]:
     machines, entry = await sites.welland_registry()
     boards = []
     for name, m in _chosen(machines).items():
-        types = [b["type"] for b in m.get("boards") or [] if isinstance(b, dict) and b.get("type")]
+        types = [_checked(b["type"], TYPES) for b in m.get("boards") or [] if isinstance(b, dict) and b.get("type")]
         network = m.get("network") or {}
         boot_id = network.get("boot_id") if network.get("current_boot") is True else None
         boards.append(
@@ -232,10 +283,10 @@ async def _welland(sites: SiteClient) -> list[Board]:
                 name,
                 entry,
                 type=", ".join(dict.fromkeys(types)) or None,
-                condition=str(m.get("condition") or "unknown"),
+                condition=_checked(m.get("condition") or "unknown", CONDITIONS),
                 offered=m.get("offered"),
-                last_seen=m.get("last_seen"),
-                boot_id=boot_id,
+                last_seen=_time(m.get("last_seen")),
+                boot_id=_checked(boot_id, _UUID),
                 setup_port=m.get("setup_port") is True,
                 held=_held(m),
             )
@@ -272,7 +323,7 @@ async def _tt_board(sites: SiteClient, slug: str, cat: Entry, live: bool = False
         stale=stale,
         type=_tt_type(status),
         condition="connected",
-        usb_serial=(status.get("board") or {}).get("usb_serial"),
+        usb_serial=_checked((status.get("board") or {}).get("usb_serial"), _HEX_ID),
     )
 
 
@@ -403,35 +454,37 @@ async def welland_entry(sites: SiteClient, name: str) -> dict | None:
     return _chosen(machines).get(name)
 
 
-def _text_or_none(value) -> str | None:
-    return value if isinstance(value, str) and value else None
-
-
-# A board's serial or FPGA identifier, e.g. fd1a167bd863a198 or 0x0038a44663258854.
-_BOARD_ID = re.compile(r"[0-9A-Za-z_.-]{1,64}")
+def _tests(tests: dict) -> dict:
+    """A board's tests {name: result}: a check's name the site knows, with its result checked; any other name the Pi
+    sent goes, with its result, into one wrapped "unchecked_fields"."""
+    known = {k: _checked(v, RESULTS) for k, v in tests.items() if k in TESTS and isinstance(v, str)}
+    other = {str(k): v for k, v in tests.items() if k not in TESTS and isinstance(v, str)}
+    if other:
+        known["unchecked_fields"] = wrap_untrusted(json.dumps(other, ensure_ascii=False))
+    return known
 
 
 def registry_facts(entry: dict) -> dict:
     """What board_status shows from a welland Pi's registry entry: "boot_check" {"result", "at"},
     "boards" [{"type", "id", "result", "tests"}] and "fleet_page" (the human page with the boot check history,
-    the events of this boot and the kernel console). A key is left out when the entry lacks it."""
+    the events of this boot and the kernel console). A key is left out when the entry lacks it. What the Pi
+    reported is checked or wrapped (see CONDITIONS and the forms above it)."""
     facts: dict = {}
     check = entry.get("check")
     if isinstance(check, dict):
-        facts["boot_check"] = {"result": _text_or_none(check.get("result")), "at": _text_or_none(check.get("at"))}
+        facts["boot_check"] = {"result": _checked(check.get("result"), RESULTS), "at": _time(check.get("at"))}
     boards = []
     for b in entry.get("boards") or []:
         if not isinstance(b, dict):
             continue
         tests = b.get("tests")
-        board_id = b.get("id")  # a board's own word: show it only when it looks like one
         board = {
-            "type": _text_or_none(b.get("type")),
-            "id": board_id if isinstance(board_id, str) and _BOARD_ID.fullmatch(board_id) else None,
-            "result": _text_or_none(b.get("result")),
+            "type": _checked(b.get("type"), TYPES),
+            "id": _checked(b.get("id"), _HEX_ID),  # a board's own word (its DNA, its USB serial)
+            "result": _checked(b.get("result"), RESULTS),
         }
         if isinstance(tests, dict):
-            board["tests"] = {str(k): v for k, v in tests.items() if isinstance(v, str)}
+            board["tests"] = _tests(tests)
         boards.append(board)
     if boards:
         facts["boards"] = boards
@@ -485,7 +538,7 @@ async def port_facts(sites: SiteClient, name: str, serial: str | None) -> dict |
             link, poe = p.get("link_up"), p.get("poe_state")
             return {
                 "link_up": link if isinstance(link, bool) else None,
-                "poe_state": poe if isinstance(poe, str) and poe else None,
+                "poe_state": _checked(poe, POE_STATES) if isinstance(poe, str) else None,
                 "watts": _watts(p.get("watts")),
             }
     return None
@@ -496,7 +549,7 @@ _LOADERS = {"welland": _welland, "ps1": _ps1, "tinytapeout": _tinytapeout}
 
 async def inventory(sites: SiteClient, site: str | None = None) -> Inventory:
     if site is not None and site not in SITES:
-        raise ValueError(f"unknown site {site!r}; sites are {', '.join(SITES)}")
+        raise ValueError(f"unknown site {shown_id(site)}; sites are {', '.join(SITES)}")
     wanted = [site] if site else list(SITES)
     results = await asyncio.gather(*(_LOADERS[s](sites) for s in wanted), return_exceptions=True)
     inv = Inventory()

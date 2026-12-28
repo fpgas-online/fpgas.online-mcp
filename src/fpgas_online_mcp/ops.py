@@ -207,14 +207,15 @@ def _remembered(state: State, args: dict, conn: Conn) -> set[str]:
 
 
 def _claim_view(c: Claim, conn: Conn) -> dict:
+    # who holds it, why, and an override's reason are a session's words, the caller's own or another's: wrapped
     view = {
-        "holder": c.holder,
-        "purpose": c.purpose,
+        "holder": wrap_untrusted(c.holder),
+        "purpose": wrap_untrusted(c.purpose),
         "expires": _iso(c.expires),
         "holder_connected": c.holder_connected,
     }
     if c.override_reason:
-        view["override_reason"] = c.override_reason
+        view["override_reason"] = wrap_untrusted(c.override_reason)
     if c.allow_unoffered:  # shown to everyone: why a Pi the site does not offer is in use
         view["allow_unoffered"] = True
     view["claim_id"] = c.claim_id  # the id is the authority; shown to everyone (spec)
@@ -607,8 +608,8 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
     result = {
         "claim_id": claim.claim_id,
         "board": claim.board,
-        "holder": claim.holder,
-        "purpose": claim.purpose,
+        "holder": wrap_untrusted(claim.holder),
+        "purpose": wrap_untrusted(claim.purpose),
         "started": _iso(claim.started),
         "expires": _iso(claim.expires),
         "renewed": renew_id is not None,
@@ -617,7 +618,7 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
         "release_board when done",
     }
     if claim.override_reason:
-        result["override_reason"] = claim.override_reason
+        result["override_reason"] = wrap_untrusted(claim.override_reason)
     if claim.allow_unoffered:
         result["allow_unoffered"] = True
     if warning := hold_warning(hold):  # also when the Pi is offered for another board of it
@@ -943,7 +944,7 @@ async def _fleet_host(state: State, args: dict) -> tuple[Board, BoardId, dict, l
         if host is None:
             raise BrokerError(
                 "not_connected",
-                f"the board page of {fleet.shown_id(board.id)} names no Pi: the board is not connected now, so there "
+                f"the board page of {board.id} names no Pi: the board is not connected now, so there "
                 "is no Pi "
                 "to show; check board_status later",
             )
@@ -955,14 +956,14 @@ async def _fleet_host(state: State, args: dict) -> tuple[Board, BoardId, dict, l
         ) from e
     entry = _chosen(machines).get(host.name)
     if entry is None or not isinstance(entry.get("serial"), str) or not entry["serial"]:
-        raise BrokerError("bad_board", f"welland's registry has no serial for {fleet.shown_id(host)}; use list_boards")
+        raise BrokerError("bad_board", f"welland's registry has no serial for {host}; use list_boards")
     return board, host, entry, machines, read
 
 
 def _fleet_head(board: Board, host: BoardId) -> dict:
-    head = {"board": fleet.shown_id(board.id)}
+    head = {"board": str(board.id)}
     if host != board.id:
-        head["host"] = fleet.shown_id(host)
+        head["host"] = str(host)
     return head
 
 
@@ -982,13 +983,13 @@ async def op_fleet_details(state: State, args: dict, conn: Conn) -> dict:
         if e.status != 404:
             raise BrokerError(
                 "site_unavailable",
-                f"cannot read welland's page of {fleet.shown_id(host)}: {wrap_untrusted(str(e))}; try again in a "
+                f"cannot read welland's page of {host}: {wrap_untrusted(str(e))}; try again in a "
                 "minute",
             ) from e
         if fleet.NOT_REGISTERED in str(e):  # the site has machine.json but not this Pi
             raise BrokerError(
                 "not_registered",
-                f"welland says {fleet.shown_id(host)} (serial {fleet.guard(serial, 'serial')}) is not registered: "
+                f"welland says {host} (serial {fleet.guard(serial, 'serial')}) is not registered: "
                 "no host with this serial has "
                 f"registered, though the registry still lists it; list_boards shows its condition, and the page "
                 f"{fleet.guard(fleet.PAGE_URL.format(serial=serial), 'page')} what the site knows",

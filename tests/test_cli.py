@@ -14,6 +14,7 @@ from test_mcp import stack as stack  # noqa: F401  (fixture)
 import fpgas_online_mcp
 from fpgas_online_mcp.cli import _presence, main
 from fpgas_online_mcp.inuse import Verdict
+from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -90,7 +91,7 @@ async def test_claim_in_use_error_and_override(stack, capsys):
     code, out, err = await cli(capsys, "claim", WELLAND, "--purpose", "x")
     assert code == 1 and out == "" and err.startswith("error: ") and "override_reason" in err
     code, out, _ = await cli(capsys, "claim", WELLAND, "--purpose", "x", "--override-reason", "user said so")
-    assert code == 0 and "override: user said so" in out
+    assert code == 0 and f"override: {W('user said so')}" in out
 
 
 async def test_errors_go_to_stderr(stack, capsys):
@@ -185,6 +186,7 @@ async def test_claim_default_minutes_and_cli_holder(stack, capsys):
     code, out, _ = await cli(capsys, "claims")
     assert "(gone)" not in out  # the claims call itself reconnects the same holder
     assert _presence({"holder": "cli:u@h", "holder_connected": False}) == " (cli)"
+    assert _presence({"holder": W("cli:u@h"), "holder_connected": False}) == " (cli)"  # as op_claims gives it
     assert _presence({"holder": "p:1@h", "holder_connected": False}) == " (not connected)"
     assert _presence({"holder": "p:1@h", "holder_connected": True}) == ""
 

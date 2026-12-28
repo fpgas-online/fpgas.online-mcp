@@ -7,6 +7,7 @@ import pytest
 
 from fpgas_online_mcp import fleet
 from fpgas_online_mcp.ops import compact
+from fpgas_online_mcp.untrusted import shown_id
 
 FIX = Path(__file__).parent / "fixtures"
 UNTRUSTED = '<board-output untrusted="true">'
@@ -646,9 +647,9 @@ def test_a_lookup_error_of_switch_ports_quotes_the_site_wrapped():
 
 
 def test_a_board_name_in_the_tools_words_passes_only_in_its_form():
-    assert fleet.shown_id("welland:pi-sw1-p2") == "welland:pi-sw1-p2"
-    assert fleet.shown_id("tinytapeout:tt-ab2a48a7ee008dd9") == "tinytapeout:tt-ab2a48a7ee008dd9"
-    assert fleet.shown_id("welland:" + MARKER) == W("welland:" + MARKER)
+    assert shown_id("welland:pi-sw1-p2") == "welland:pi-sw1-p2"
+    assert shown_id("tinytapeout:tt-ab2a48a7ee008dd9") == "tinytapeout:tt-ab2a48a7ee008dd9"
+    assert shown_id("welland:" + MARKER) == W("welland:" + MARKER)
 
 
 @pytest.mark.parametrize(

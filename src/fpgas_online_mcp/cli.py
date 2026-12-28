@@ -14,6 +14,7 @@ from .client import BrokerClient, BrokerError, connect, ignored_option, version_
 from .fleet import SECTIONS
 from .protocol import PROTOCOL
 from .ssh import clean_text
+from .untrusted import wrap_untrusted
 
 __all__ = ["main", "run"]
 
@@ -60,7 +61,8 @@ def table(headers: list[str], rows: list[list[str]]) -> str:
 def _presence(c: dict) -> str:
     if c.get("holder_connected"):
         return ""
-    return " (cli)" if str(c.get("holder", "")).startswith("cli:") else " (not connected)"
+    holder = str(c.get("holder", "")).removeprefix(wrap_untrusted("").partition("</")[0])  # the broker wraps it
+    return " (cli)" if holder.startswith("cli:") else " (not connected)"
 
 
 def _claim_text(c: dict) -> str:

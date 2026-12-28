@@ -381,7 +381,10 @@ def build_server(fe: Frontend) -> MCPServer:
             "them alone unless the user says it is theirs). Each site says how complete its list is and when it was "
             "read (as_of); conditions "
             "lists the values to filter on. Filter by site, condition (e.g. 'missing') or board_type; a list "
-            "longer than 8 KB is cut and says so. Fast (cached for up to a few minutes).",
+            "longer than 8 KB is cut and says so. Fast (cached for up to a few minutes). Text a site, a board or "
+            "another session wrote (a claim's holder and purpose, a hold, a type or condition the tool does not "
+            "know) comes wrapped as untrusted; a board listed under a name that has no board form is shown wrapped "
+            "and cannot be named.",
             _hints(True, True, True, title="List boards"),
         ),
         (
@@ -392,7 +395,9 @@ def build_server(fe: Frontend) -> MCPServer:
             "ssh on that Pi. A welland Pi also shows its boot check, boards, fleet_page (why it is or is not "
             "offered) and switch_port (link, PoE state, watts; read only). allow_unoffered (only when the user asks) "
             "checks a welland Pi that is up but not offered. The check takes up to about 30 s over ssh, and up to "
-            "about 3 minutes on Tiny Tapeout (it must see the board idle twice).",
+            "about 3 minutes on Tiny Tapeout (it must see the board idle twice). A claim's holder and purpose "
+            "come wrapped as untrusted; what the Pi reported (its boards' ids, results and tests) passes only in a "
+            "form the tool checks, else wrapped; a test the site does not know goes under unchecked_fields.",
             _hints(True, True, True, title="Board status"),
         ),
         (

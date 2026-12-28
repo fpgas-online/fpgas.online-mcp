@@ -115,11 +115,11 @@ def _parse_hosts(pattern: str, data: bytes) -> list[str]:
 
 
 def _parse_ps1_hosts(data: bytes) -> list[str]:
-    return _parse_hosts(r"pi\d+", data)
+    return _parse_hosts(r"pi[0-9]+", data)
 
 
 def _parse_welland_hosts(data: bytes) -> list[str]:
-    return _parse_hosts(r"pi-sw\d+-p\d+", data)
+    return _parse_hosts(r"pi-sw[0-9]+-p[0-9]+", data)
 
 
 def _parse_tt_slugs(data: bytes) -> list[str]:

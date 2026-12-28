@@ -101,16 +101,7 @@ _ISSUE = re.compile(rf"({_REPOS}) #\d{{1,6}}", _A)  # a known issue's name, "poe
 _ISSUE_URL = re.compile(rf"https://github\.com/fpgas-online/fpgas\.online-({_REPOS})/issues/\d{{1,6}}", _A)
 _SWITCH_NAME = re.compile(r"sw-[a-z]{2,12}-[a-z0-9]{2,12}-[a-z0-9]{1,4}", _A)  # "sw-netgear-gsm7252ps-s2"
 _SWITCH_MODEL = re.compile(r"[a-z]{2,4}[0-9]{2,6}[a-z]{0,3}", _A)  # "gsm7252ps"
-_BOARD_ID = re.compile(  # "welland:pi-sw1-p2", "ps1:pi3", "tinytapeout:tt-ab2a48a7ee008dd9"
-    r"welland:pi-sw\d{1,2}-p\d{1,2}|ps1:pi\d{1,3}|tinytapeout:(tt-[0-9a-f]{16}|fpga-\d{1,3}|tt\d{2})", _A
-)
 _FILE = re.compile(r"[A-Za-z0-9_-]{1,24}(\.[A-Za-z0-9]{1,8})?", _A)  # a netboot file, "kernel8.img"
-
-
-def shown_id(name: object) -> str:
-    """A board's name for the tools' own words: as it is when it has the form of one, else wrapped."""
-    text = str(name)
-    return text if _BOARD_ID.fullmatch(text) else wrap_untrusted(text)
 
 
 def _is(pattern: re.Pattern) -> Callable[[str], bool]:
