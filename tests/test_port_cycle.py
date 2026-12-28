@@ -355,6 +355,34 @@ async def test_the_sites_error_is_passed_on():
     assert r["ok"] is False and "did not confirm switching it back on" in r["message"]
 
 
+@pytest.mark.parametrize(
+    ("answer", "step"),
+    [
+        (["off", "on"], "switched off and on at +"),
+        (["off", "pending"], "switched off; the site switches it on after its off time at +"),
+    ],
+)
+async def test_both_answers_of_a_toggle_are_watched_to_the_end(answer, step):
+    # ["off", "pending"]: the switch service answers once the off was taken and switches the port on after its
+    # off time, where its owed-on finisher runs
+    up = row(link_up=True, badge_words="link up at 1G", watts="4.1")
+    off = (row(poe_state="searching", watts=""), [])
+    toggled = ToggleResult(200, {"30": answer}, None)
+    sites = Sites((row(), []), off, off, (up, []), (up, [pi("attention")]), answer=toggled)
+    r = await cycle(sites)
+    assert r["ok"] is True and r["checked_in"] == f"welland:{NAME}"
+    assert any(s.startswith(step) for s in r["steps"])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [["on", "on"], ["off"], ["off", "pending", "on"], "off", None, ["pending", "on"], [["off"], "on"], [{}, "on"]],
+)
+async def test_an_answer_that_is_neither_is_a_failure(answer):
+    r = await cycle(Sites((row(), []), answer=ToggleResult(200, {"30": answer}, None)))
+    assert r["ok"] is False and "did not confirm off, then on" in r["message"]
+
+
 async def test_an_unconfirmed_answer_is_a_failure():
     r = await cycle(Sites((row(), []), answer=ToggleResult(200, {"30": ["on", "on"]}, None)))
     assert r["ok"] is False and "did not confirm off, then on" in r["message"]
