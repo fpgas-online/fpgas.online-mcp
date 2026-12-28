@@ -17,7 +17,7 @@ from test_broker import env  # noqa: F401  (fixture)
 from test_mcp import HERE, call, ok, stack  # noqa: F401  (fixture)
 
 from fpgas_online_mcp import cli, client, inuse, mcp_server, paths
-from fpgas_online_mcp.boards import BoardId
+from fpgas_online_mcp.boards import TESTS, TYPES, BoardId
 from fpgas_online_mcp.client import BrokerError
 from fpgas_online_mcp.inuse import Verdict
 from fpgas_online_mcp.untrusted import wrap_untrusted as W
@@ -293,7 +293,11 @@ def huge_registry(stack, boards=8, tests=40):  # noqa: F811
     for m in registry["machines"]:
         if m["hostname"] == "pi-sw1-p10":
             m["boards"] = [
-                {"type": f"Board type {i}", "result": "fail", "tests": {f"test-{j:02d}": "pass" for j in range(tests)}}
+                {
+                    "type": TYPES[i % len(TYPES)],
+                    "result": "fail",
+                    "tests": {(TESTS[j] if j < len(TESTS) else f"test-{j:02d}"): "pass" for j in range(tests)},
+                }
                 for i in range(boards)
             ]
     stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
@@ -310,7 +314,7 @@ async def test_board_status_cuts_the_tests_first_and_never_the_verdict(stack):  
         status = ok(await call(c, "board_status", board=UNOFFERED, allow_unoffered=True))  # fits in 4 KB
     assert status["in_use"]["verdict"] == "in use"
     assert all(f"signal {i} " in status["in_use"]["signals"][0] for i in range(10))
-    assert [b["type"] for b in status["board"]["boards"]] == [f"Board type {i}" for i in range(4)]
+    assert [b["type"] for b in status["board"]["boards"]] == list(TYPES[:4])
     assert all("tests" not in b for b in status["board"]["boards"])
     assert "fleet_page" in status["board"]["cut"] and status["board"]["boot_check"]["result"] == "fail"
 

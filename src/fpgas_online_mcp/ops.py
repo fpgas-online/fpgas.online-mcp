@@ -943,7 +943,7 @@ async def _fleet_host(state: State, args: dict) -> tuple[Board, BoardId, dict, l
         if host is None:
             raise BrokerError(
                 "not_connected",
-                f"the board page of {fleet.shown_id(board.id)} names no Pi: the board is not connected now, so there "
+                f"the board page of {board.id} names no Pi: the board is not connected now, so there "
                 "is no Pi "
                 "to show; check board_status later",
             )
@@ -955,14 +955,14 @@ async def _fleet_host(state: State, args: dict) -> tuple[Board, BoardId, dict, l
         ) from e
     entry = _chosen(machines).get(host.name)
     if entry is None or not isinstance(entry.get("serial"), str) or not entry["serial"]:
-        raise BrokerError("bad_board", f"welland's registry has no serial for {fleet.shown_id(host)}; use list_boards")
+        raise BrokerError("bad_board", f"welland's registry has no serial for {host}; use list_boards")
     return board, host, entry, machines, read
 
 
 def _fleet_head(board: Board, host: BoardId) -> dict:
-    head = {"board": fleet.shown_id(board.id)}
+    head = {"board": str(board.id)}
     if host != board.id:
-        head["host"] = fleet.shown_id(host)
+        head["host"] = str(host)
     return head
 
 
@@ -982,13 +982,13 @@ async def op_fleet_details(state: State, args: dict, conn: Conn) -> dict:
         if e.status != 404:
             raise BrokerError(
                 "site_unavailable",
-                f"cannot read welland's page of {fleet.shown_id(host)}: {wrap_untrusted(str(e))}; try again in a "
+                f"cannot read welland's page of {host}: {wrap_untrusted(str(e))}; try again in a "
                 "minute",
             ) from e
         if fleet.NOT_REGISTERED in str(e):  # the site has machine.json but not this Pi
             raise BrokerError(
                 "not_registered",
-                f"welland says {fleet.shown_id(host)} (serial {fleet.guard(serial, 'serial')}) is not registered: "
+                f"welland says {host} (serial {fleet.guard(serial, 'serial')}) is not registered: "
                 "no host with this serial has "
                 f"registered, though the registry still lists it; list_boards shows its condition, and the page "
                 f"{fleet.guard(fleet.PAGE_URL.format(serial=serial), 'page')} what the site knows",

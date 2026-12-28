@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import time
 
@@ -82,6 +83,15 @@ async def inventory(c: BrokerClient) -> None:
         print(f"    {r['more']}")
 
 
+# A board's serial as board_status gives it when it has that form; any other text there comes wrapped as untrusted
+# (fpgas_online_mcp.boards._HEX_ID), and counts as no serial here.
+SERIAL = re.compile(r"(0x)?[0-9a-fA-F]{8,32}", re.ASCII)
+
+
+def is_serial(value) -> bool:
+    return isinstance(value, str) and SERIAL.fullmatch(value) is not None
+
+
 def protected_among(serials: list) -> str | None:
     found = sorted(PROTECTED_SERIALS.intersection(str(s).lower() for s in serials if s))
     return f"it is or carries {', '.join(found)}, one of the boards never to touch" if found else None
@@ -92,8 +102,8 @@ def pi_refusal(pi: dict) -> str | None:
     boards = pi.get("boards")
     if not boards:
         return "the Pi does not say which boards it carries"
-    # Other kinds may have no serial: a Fomu has none.
-    if any(str(b.get("type") or "TT").startswith("TT") and not b.get("id") for b in boards):
+    # Other kinds may have no serial: a Fomu has none. A type the server wrapped is of unknown kind.
+    if any(str(b.get("type") or "TT").startswith(("TT", "<")) and not is_serial(b.get("id")) for b in boards):
         return "the Pi carries a Tiny Tapeout board, or one of unknown kind, that did not give its serial"
     return protected_among([b.get("id") for b in boards])
 
@@ -113,7 +123,7 @@ async def refusal(c: BrokerClient, target: str, board: dict) -> str | None:
         return None
     # A cycle takes the whole Pi, so whatever else is on it counts too.
     serial, host = board.get("usb_serial"), board.get("host")
-    if not serial or not host:
+    if not is_serial(serial) or not host:
         return "its serial or its Pi is not known now"
     if host in PROTECTED:
         return f"it is on {host}, one of the boards never to touch"
