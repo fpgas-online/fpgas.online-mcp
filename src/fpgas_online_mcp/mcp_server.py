@@ -479,8 +479,8 @@ def build_server(fe: Frontend) -> MCPServer:
             "machine: stuck, or new). An answer of one port adds detail: MACs seen, the machines' last DHCP lease, "
             "VLANs, whether the site can switch its power. Text from the site (what the device announces, the "
             "words for the link, a known issue's text) is wrapped as untrusted board output; what the tool checks "
-            "the form of is not (numbers, states, times, host names, a switch's name and model, a known issue's "
-            "number and link). "
+            "the form of is not (numbers, states, times, host names, MACs, a switch's name and model, a known "
+            "issue's number and link, a netboot file's name). "
             "Read-only: it never switches a port (power_cycle and cycle_port do that). Paged (limit, offset, next);"
             " at most 8 KB. Not for ps1.",
             _hints(True, True, True, title="Switch ports"),
