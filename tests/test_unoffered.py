@@ -504,6 +504,44 @@ async def test_an_override_given_for_something_else_does_not_cut_a_held_board(st
     assert not stack.power.claims
 
 
+async def test_an_override_given_for_an_in_use_board_does_not_cut_a_held_board_once_it_is_idle(stack):  # noqa: F811
+    # claims.py's comment and power_cycle's error text: an override given for an in-use verdict does not
+    # count against a hold, even when that hold already ran at the time of the claim
+    hold_one_of_two(stack)
+    stack.inuse.verdict = Verdict("in use", ["board says: tmux client /dev/pts/1 pi idle 3 s"], "x")
+    async with broker() as c:
+        await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the login is the user's")
+        assert stack.state.claims.for_board(OFFERED).verdict_at_claim == "in use"
+        stack.inuse.verdict = Verdict("idle", [], "x")  # later the board reads idle; the hold still runs
+        e = await refused(c, "power_cycle", board=OFFERED)
+        assert e.code == "held" and "does not count" in e.message
+    assert not stack.power.claims
+
+
+async def test_a_claim_that_is_held_and_in_use_at_once_counts_its_override_for_the_in_use_verdict(stack):  # noqa: F811
+    # the stricter reading: an override given while the board reads in use and a hold runs is the one the
+    # in-use verdict asked for, so it is not recorded as given for the hold
+    hold_one_of_two(stack)
+    stack.inuse.verdict = Verdict("in use", ["board says: tmux client /dev/pts/1 pi idle 3 s"], "x")
+    async with broker() as c:
+        claim = await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the user agreed")
+    assert claim["held"].startswith("acorn-willow 0x0054b48664b04854 is held")
+    stored = stack.state.claims.for_board(OFFERED)
+    assert stored.verdict_at_claim == "in use" and stored.override_reason == "the user agreed"
+    assert stored.held_at_claim is None
+
+
+async def test_an_override_given_for_the_hold_alone_still_lets_a_power_cycle_through(stack):  # noqa: F811
+    hold_one_of_two(stack)  # the board reads idle (the stack's default verdict)
+    async with broker() as c:
+        await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the user said the test is over")
+        stored = stack.state.claims.for_board(OFFERED)
+        assert stored.verdict_at_claim == "idle"
+        assert stored.held_at_claim.startswith("acorn-willow 0x0054b48664b04854 is held")
+        await c.call("power_cycle", board=OFFERED)
+    assert stack.power.claims[-1].override_reason == "the user said the test is over"
+
+
 async def test_an_override_without_a_hold_records_none(stack):  # noqa: F811
     async with broker() as c:
         await c.call("claim_board", board=OFFERED, purpose="blink", override_reason="the user agreed")

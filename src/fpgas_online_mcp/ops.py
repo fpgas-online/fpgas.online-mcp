@@ -509,6 +509,18 @@ async def _tt_state(state: State, board: Board) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _override_for_hold(hold: dict | None, override: str | None, renew_id: str | None, verdict) -> bool:
+    """Whether a new claim's override_reason was given for the hold that runs now (claims.Claim.held_at_claim).
+
+    Only that override lets power_cycle cut a held board. One given when the in-use check said "in use" was
+    given for that verdict, also when a hold ran at the same time: a claim that meets both counts as given
+    for the in-use verdict, the stricter reading. A renewal records none (the claim keeps what it stored).
+    """
+    if not (hold and override) or renew_id is not None:
+        return False
+    return verdict is not None and verdict.verdict != "in use"
+
+
 async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
     board = await _resolve(state, args)
     purpose = _str(args, "purpose", required=True)
@@ -578,7 +590,7 @@ async def op_claim_board(state: State, args: dict, conn: Conn) -> dict:
             host=str(host) if host else None,
             allow_unoffered=allow,
             verdict_at_claim=verdict.verdict if verdict is not None else None,
-            held_at_claim=hold_text(hold) if hold and override and renew_id is None else None,
+            held_at_claim=hold_text(hold) if _override_for_hold(hold, override, renew_id, verdict) else None,
         )
     except ClaimConflict as e:
         raise _conflict(e) from e
