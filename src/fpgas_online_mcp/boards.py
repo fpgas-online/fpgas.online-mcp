@@ -162,8 +162,11 @@ def tt_host_of(page: BoardPage) -> BoardId | None:
 
 
 def carries_tt(board: "Board") -> bool:
-    """A welland Pi whose registry boards include a Tiny Tapeout one (type "TT ...")."""
-    return board.site == "welland" and any(t.strip().startswith("TT") for t in (board.type or "").split(","))
+    """A welland Pi whose registry boards may include a Tiny Tapeout one (type "TT ..."). A type the site has
+    that the tools do not know comes wrapped, and counts: it may be a Tiny Tapeout board's, and the in-use check
+    then reads the registry's own types (tt_serials_on), which a Pi without one passes as before."""
+    types = [t.strip() for t in (board.type or "").split(",")]
+    return board.site == "welland" and any(t.startswith(("TT", "<board-output")) for t in types)
 
 
 def host_changed(board: BoardId, live: BoardId, held: str | None) -> str:
@@ -546,7 +549,7 @@ _LOADERS = {"welland": _welland, "ps1": _ps1, "tinytapeout": _tinytapeout}
 
 async def inventory(sites: SiteClient, site: str | None = None) -> Inventory:
     if site is not None and site not in SITES:
-        raise ValueError(f"unknown site {site!r}; sites are {', '.join(SITES)}")
+        raise ValueError(f"unknown site {shown_id(site)}; sites are {', '.join(SITES)}")
     wanted = [site] if site else list(SITES)
     results = await asyncio.gather(*(_LOADERS[s](sites) for s in wanted), return_exceptions=True)
     inv = Inventory()

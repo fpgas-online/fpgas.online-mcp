@@ -186,6 +186,7 @@ async def test_claim_default_minutes_and_cli_holder(stack, capsys):
     code, out, _ = await cli(capsys, "claims")
     assert "(gone)" not in out  # the claims call itself reconnects the same holder
     assert _presence({"holder": "cli:u@h", "holder_connected": False}) == " (cli)"
+    assert _presence({"holder": W("cli:u@h"), "holder_connected": False}) == " (cli)"  # as op_claims gives it
     assert _presence({"holder": "p:1@h", "holder_connected": False}) == " (not connected)"
     assert _presence({"holder": "p:1@h", "holder_connected": True}) == ""
 
