@@ -39,6 +39,7 @@ behind the slug. Neither gets better by retrying in a loop: tell the user.
 The FPGA boards run the Tiny Tapeout MicroPython SDK, release 3.1.1: on 24 December 2026 all
 four welland FPGA boards said so in their boot check's record
 (https://docs.fpgas.online/en/latest/boards/tt-fpga/overview/firmware.html).
+
 On the chip boards the Pmod HAT ties `ui_in[1:3]` to `uio[1:3]`, so a project that drives `uio`
 there fights the RP2350.
 
