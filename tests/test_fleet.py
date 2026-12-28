@@ -632,3 +632,20 @@ def test_every_string_of_a_switch_row_comes_back_only_inside_the_wrapper_unless_
             row["machines"][0][key] = MARKER
     for r in (fleet.switch_ports(data, HOSTNAMES), fleet.switch_ports(data, HOSTNAMES, switch=1, port=2)):
         assert carries_marker(r) and marker_only_wrapped(r)
+
+
+def test_a_lookup_error_of_switch_ports_quotes_the_site_wrapped():
+    data = switches()
+    data[0]["name"] = MARKER
+    with pytest.raises(LookupError) as e:
+        fleet.switch_ports(data, HOSTNAMES, switch=7)
+    assert MARKER in str(e.value) and W(MARKER) in str(e.value)
+    with pytest.raises(LookupError) as e:
+        fleet.switch_ports(switches(), HOSTNAMES, board=("0000000000000000", MARKER))
+    assert W(MARKER) in str(e.value)
+
+
+def test_a_board_name_in_the_tools_words_passes_only_in_its_form():
+    assert fleet.shown_id("welland:pi-sw1-p2") == "welland:pi-sw1-p2"
+    assert fleet.shown_id("tinytapeout:tt-ab2a48a7ee008dd9") == "tinytapeout:tt-ab2a48a7ee008dd9"
+    assert fleet.shown_id("welland:" + MARKER) == W("welland:" + MARKER)

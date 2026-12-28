@@ -91,7 +91,14 @@ _ISSUE = re.compile(r"[a-z][a-z.-]{0,30} #\d{1,6}")  # a known issue's name, "po
 _ISSUE_URL = re.compile(r"https://github\.com/fpgas-online/[A-Za-z0-9._-]{1,60}/issues/\d{1,6}")
 _SWITCH_NAME = re.compile(r"sw-[a-z0-9-]{1,60}")
 _SWITCH_MODEL = re.compile(r"[a-z0-9]{1,20}")
+_BOARD_ID = re.compile(r"(welland|tinytapeout|ps1):[a-z0-9][a-z0-9-]{0,60}")  # "welland:pi-sw1-p2"
 _FILE = re.compile(r"[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,4}")  # a netboot file, "kernel8.img"
+
+
+def shown_id(name: object) -> str:
+    """A board's name for the tools' own words: as it is when it has the form of one, else wrapped."""
+    text = str(name)
+    return text if _BOARD_ID.fullmatch(text) else wrap_untrusted(text)
 
 
 def _is(pattern: re.Pattern) -> Callable[[str], bool]:
@@ -565,13 +572,13 @@ def switch_ports(
     at most LIMIT bytes. board is (serial, hostname). LookupError when the switch or board is not found."""
     chosen = [s for s in switches if _switch_matches(s, switch)]
     if not chosen:
-        known = ", ".join(f"{s.get('index')} ({s.get('name')})" for s in switches)
+        known = ", ".join(f"{guard(s.get('index'))} ({guard(s.get('name'), 'name')})" for s in switches)
         raise LookupError(f"no switch {switch}; the switches are {known}")
     target = None
     if board is not None:
         target = find_port(chosen, *board)
         if target is None:
-            raise LookupError(f"no switch port lists {board[1]} now")
+            raise LookupError(f"no switch port lists {guard(board[1], 'hostname')} now")
     rows, used, shown = [], [], []
     for s in chosen:
         mine = []
