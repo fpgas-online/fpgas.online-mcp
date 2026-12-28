@@ -1197,3 +1197,25 @@ async def test_a_sites_error_before_a_port_cycle_comes_back_wrapped(stack):
     async with stack.session() as c:
         text = err(await call(c, "cycle_port", switch=1, port=1, purpose="t", override_reason="the user said so"))
     assert MARKER in text and marker_only_wrapped(text), text
+
+
+async def test_a_sites_error_on_the_way_to_a_board_comes_back_wrapped(stack):
+    """The registry or a Tiny Tapeout board page answering an error: the site's words in it come back wrapped."""
+    async with stack.session() as c:
+        stack.site.override[("tinytapeout.fpgas.online", "/board/tt-ab2a48a7ee008dd9/")] = httpx.Response(
+            500, json={"error": MARKER}
+        )
+        tt = err(await call(c, "fleet_details", board=TT_CHIP))
+        registry = ("welland.fpgas.online", "/fleet/registry.json")
+        stack.site.override[registry] = httpx.Response(503, json={"error": MARKER})
+        stack.state.sites._cache._mem.clear()
+        for f in stack.state.sites._cache.dir.glob("*.entry"):
+            f.unlink()
+        texts = [
+            tt,
+            err(await call(c, "fleet_details", board=WELLAND)),
+            err(await call(c, "switch_ports", board=WELLAND)),
+            ok(await call(c, "list_boards", site="welland"), 8192)["sites"]["welland"]["note"],
+        ]
+    for text in texts:
+        assert MARKER in text and marker_only_wrapped(text), text

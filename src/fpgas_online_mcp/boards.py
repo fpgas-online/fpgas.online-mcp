@@ -502,7 +502,7 @@ async def inventory(sites: SiteClient, site: str | None = None) -> Inventory:
     inv = Inventory()
     for s, result in zip(wanted, results, strict=True):
         if isinstance(result, SiteError):
-            inv.notes[s] = f"unavailable: {result}; {NOTES[s]}"
+            inv.notes[s] = f"unavailable: {wrap_untrusted(str(result))}; {NOTES[s]}"  # the site's words
         elif isinstance(result, BaseException):
             raise result
         else:

@@ -26,7 +26,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 
-from .fleet import guard
+from .fleet import BOOT_FORMS, SWITCH_FORMS, guard
 from .sites import SiteError
 from .untrusted import wrap_untrusted
 
@@ -71,7 +71,8 @@ def find_row(switches: list[dict], switch: int, port: int) -> dict:
         raise PortRefused(f"welland has no switch {switch}; the switches are {known}")
     if chosen.get("reachable") is not True:
         raise PortRefused(
-            f"the site's readings of switch {switch} are old ({guard(chosen.get('status'), 'status') or 'no status'}), "
+            f"the site's readings of switch {switch} are old "
+            f"({guard(chosen.get('status'), 'status', forms=SWITCH_FORMS) or 'no status'}), "
             "so the port's "
             "state is not known"
         )
@@ -121,7 +122,8 @@ def boot_records(row: dict) -> dict:
     if "leased_at" in boot and (boot["leased_at"] is None or _time(boot["leased_at"])):
         records["leased_at"] = boot["leased_at"]
     if _time(boot.get("netboot_at")) and isinstance(boot.get("netboot_file"), str):
-        records |= {"netboot_at": boot["netboot_at"], "netboot_file": guard(boot["netboot_file"], "netboot_file")}
+        file = guard(boot["netboot_file"], "netboot_file", forms=BOOT_FORMS)
+        records |= {"netboot_at": boot["netboot_at"], "netboot_file": file}
         records["kernel_sent"] = boot.get("kernel_sent") is True
     return records
 

@@ -640,3 +640,14 @@ async def test_a_hold_comes_back_wrapped_in_a_connect_or_run_refusal(stack, op):
     async with broker() as c:
         e = await refused(c, op, board=OFFERED, claim_id=claim_id, **args)
     assert e.code == "not_offered" and MARKER in e.message and marker_only_wrapped(e.message)
+
+
+async def test_a_hold_until_in_other_digits_is_wrapped(stack):  # noqa: F811
+    registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
+    until = "٢٠٢٦-١٢-٢٩ ١٠:٠٠"
+    hold = {"board": "b", "until": until, "since": "x", "by": "p", "why": "w"}
+    next(m for m in registry["machines"] if m["hostname"] == "pi-sw1-p2").update(offered=True, held=hold)
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+    async with broker() as c:
+        listed = await c.call("list_boards", site="welland")
+    assert listed["held"][OFFERED]["until"] == W(until)

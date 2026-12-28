@@ -266,7 +266,8 @@ async def _live_host(state: State, board: Board) -> BoardId | None:
         return await tt_host(state.sites, board.name)
     except SiteError as e:
         raise BrokerError(
-            "site_unavailable", f"cannot read the board page of {board.id} to find its Pi: {e}; try again in a minute"
+            "site_unavailable",
+            f"cannot read the board page of {board.id} to find its Pi: {wrap_untrusted(str(e))}; try again in a minute",
         ) from e
 
 
