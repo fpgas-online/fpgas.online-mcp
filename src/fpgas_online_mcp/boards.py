@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from .cache import Entry
 from .sites import SITES, BoardPage, SiteClient, SiteError
+from .untrusted import is_time, wrap_untrusted
 
 NOTES = {
     "welland": "every registered machine, including missing ones; fleet_details says why one is not offered",
@@ -203,10 +204,19 @@ def _held(machine: dict) -> dict | None:
     hold = machine.get("held")
     if not isinstance(hold, dict):
         return None
-    held = {key: str(hold.get(key) or "?")[:200] for key in ("board", "until", "by", "why")}
+    held = {key: _hold_field(key, hold.get(key)) for key in ("board", "until", "by", "why")}
     if not hold.get("board"):  # a site from before holds named the board
         held["board"] = "a board of it"
     return held
+
+
+def _hold_field(key: str, value) -> str:
+    """One field of a hold as the tools give it: a person wrote the board's label, the holder and the reason on the
+    site, so they are wrapped as untrusted; `until` passes when it is a time."""
+    if not value:
+        return "?"
+    text = str(value)[:200]
+    return text if key == "until" and is_time(text) else wrap_untrusted(text)
 
 
 async def _welland(sites: SiteClient) -> list[Board]:
@@ -492,7 +502,7 @@ async def inventory(sites: SiteClient, site: str | None = None) -> Inventory:
     inv = Inventory()
     for s, result in zip(wanted, results, strict=True):
         if isinstance(result, SiteError):
-            inv.notes[s] = f"unavailable: {result}; {NOTES[s]}"
+            inv.notes[s] = f"unavailable: {wrap_untrusted(str(result))}; {NOTES[s]}"  # the site's words
         elif isinstance(result, BaseException):
             raise result
         else:

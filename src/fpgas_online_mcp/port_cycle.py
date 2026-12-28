@@ -26,7 +26,9 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 
+from .fleet import BOOT_FORMS, SWITCH_FORMS, guard
 from .sites import SiteError
+from .untrusted import wrap_untrusted
 
 POLL_S = 10.0
 DEFAULT_WATCH_S = 180
@@ -65,11 +67,13 @@ def find_row(switches: list[dict], switch: int, port: int) -> dict:
     """The row of this port on welland's switch page. PortRefused when there is none."""
     chosen = next((s for s in switches if s.get("index") == switch), None)
     if chosen is None:
-        known = ", ".join(str(s.get("index")) for s in switches)
+        known = ", ".join(str(guard(s.get("index"))) for s in switches)
         raise PortRefused(f"welland has no switch {switch}; the switches are {known}")
     if chosen.get("reachable") is not True:
         raise PortRefused(
-            f"the site's readings of switch {switch} are old ({chosen.get('status') or 'no status'}), so the port's "
+            f"the site's readings of switch {switch} are old "
+            f"({guard(chosen.get('status'), 'status', forms=SWITCH_FORMS) or 'no status'}), "
+            "so the port's "
             "state is not known"
         )
     read = chosen.get("read_from_ms")
@@ -99,9 +103,9 @@ def on_port(machines: list[dict], row: dict, switch: int, port: int) -> list[dic
 
 def port_state(row: dict) -> dict:
     return {
-        "poe_state": row.get("poe_state") or "unknown",
-        "watts": row.get("watts") or None,
-        "link": row.get("badge_words") or ("link up" if row.get("link_up") else "no link"),
+        "poe_state": guard(row.get("poe_state"), "poe_state") or "unknown",
+        "watts": guard(row.get("watts"), "watts") or None,
+        "link": guard(row.get("badge_words"), "badge_words") or ("link up" if row.get("link_up") else "no link"),
     }
 
 
@@ -110,7 +114,7 @@ def boot_records(row: dict) -> dict:
     when the site knows of none) and/or {"netboot_at", "netboot_file", "kernel_sent"}.
 
     The file's name is no text of the device: the gateway records only files it has sent from its own tftp folder,
-    and of those only the main boot files."""
+    and of those only the main boot files. It passes as it is when it has the form of a file name, else wrapped."""
     boot = row.get("boot")
     if not isinstance(boot, dict):
         return {}
@@ -118,7 +122,8 @@ def boot_records(row: dict) -> dict:
     if "leased_at" in boot and (boot["leased_at"] is None or _time(boot["leased_at"])):
         records["leased_at"] = boot["leased_at"]
     if _time(boot.get("netboot_at")) and isinstance(boot.get("netboot_file"), str):
-        records |= {"netboot_at": boot["netboot_at"], "netboot_file": boot["netboot_file"]}
+        file = guard(boot["netboot_file"], "netboot_file", forms=BOOT_FORMS)
+        records |= {"netboot_at": boot["netboot_at"], "netboot_file": file}
         records["kernel_sent"] = boot.get("kernel_sent") is True
     return records
 
@@ -170,9 +175,10 @@ def check(row: dict, machines: list[dict], switch: int, port: int, override_reas
     """What was looked at before the cycle; PortRefused when it must not happen."""
     where = f"switch {switch} port {port}"
     if row.get("role"):
-        raise PortRefused(f"not cycling {where}: it is not a board port ({row['role']})")
+        raise PortRefused(f"not cycling {where}: it is not a board port ({guard(row['role'], 'role')})")
     if row.get("can_power") is not True:
-        raise PortRefused(f"not cycling {where}: the site does not switch this port ({row.get('power_title') or '-'})")
+        title = guard(row.get("power_title"), "power_title") or "-"
+        raise PortRefused(f"not cycling {where}: the site does not switch this port ({title})")
     state = row.get("poe_state")
     if row.get("poe_action") == "on" or state == "disabled":
         raise PortRefused(
@@ -184,7 +190,8 @@ def check(row: dict, machines: list[dict], switch: int, port: int, override_reas
     for m in live:
         if m.get("setup_port") is not True:
             raise PortRefused(
-                f"not cycling {where}: welland:{m.get('hostname')} is on it (condition {m.get('condition')}). Claim "
+                f"not cycling {where}: welland:{guard(m.get('hostname'), 'hostname')} is on it (condition "
+                f"{guard(m.get('condition'), 'condition')}). Claim "
                 "that board and use power_cycle, which checks that nobody is using it (if it is hung, its claim "
                 "needs override_reason; if the site does not offer it, also allow_unoffered). The site calls a Pi "
                 "missing after 6 hours of silence"
@@ -193,20 +200,22 @@ def check(row: dict, machines: list[dict], switch: int, port: int, override_reas
     if any(m.get("setup_port") is True for m in here):
         doubts.append("a Pi on the setup port is on it, which somebody may be setting up")
     elif row.get("link_up") or row.get("macs"):
+        link = guard(row.get("badge_words"), "badge_words") or "link up"
         doubts.append(
-            f"a device that never registered has a link on it ({row.get('badge_words') or 'link up'}), so it may be "
+            f"a device that never registered has a link on it ({link}), so it may be "
             "working"
         )
     if row.get("admin_enabled") is not True:
         doubts.append("its link is disabled at the switch, so a working device would show no link either")
     if state != "delivering" and state != "fault":
-        doubts.append(f"it powers nothing (PoE {state or 'unknown'}), so a cycle is unlikely to help")
+        shown = guard(state, "poe_state") or "unknown"
+        doubts.append(f"it powers nothing (PoE {shown}), so a cycle is unlikely to help")
     if doubts and not override_reason:
         raise PortRefused(
             f"not cycling {where}: {'; '.join(doubts)}. Only if the user says it is fine, call again with "
             "override_reason saying why"
         )
-    missing = ", ".join(str(m.get("hostname")) for m in here if m.get("condition") == "missing")
+    missing = ", ".join(str(guard(m.get("hostname"), "hostname")) for m in here if m.get("condition") == "missing")
     steps = [] if live else [f"no live board on it{f' ({missing} was here and is missing)' if missing else ''}"]
     steps += [f"going ahead on override_reason although {d}" for d in doubts]
     return steps
@@ -262,21 +271,21 @@ async def cycle_port(
     try:
         answer = await sites.toggle("welland", str(port), switch)
     except SiteError as e:  # it may have reached the switch: never sent again, the port is watched
-        unsure = str(e)
-        steps.append(f"the site's answer was lost ({e})")
+        unsure = wrap_untrusted(str(e))  # a site's error carries its words
+        steps.append(f"the site's answer was lost ({unsure})")
     else:
         if answer.status == 429:
             when = f"in {answer.retry_after} seconds" if answer.retry_after is not None else "in about a minute"
             message = f"nothing was sent to the switch: the port was switched a moment ago; try again {when}"
             return {**result, "message": message, "retry_after": answer.retry_after, "steps": steps}
         if not 200 <= answer.status < 300:
-            error = str(answer.body.get("error") or "no message")[:MAX_ERROR_LEN]
+            error = wrap_untrusted(str(answer.body.get("error") or "no message")[:MAX_ERROR_LEN])
             return {**result, "message": f"the site answered HTTP {answer.status}: {error}", "steps": steps}
         said = answer.body.get(str(port))
         plain = isinstance(said, list) and all(isinstance(s, str) for s in said)
         done = TOGGLE_ANSWERS.get(tuple(said)) if plain else None
         if done is None:
-            said = str(answer.body)[:MAX_ERROR_LEN]
+            said = wrap_untrusted(str(answer.body)[:MAX_ERROR_LEN])
             return {**result, "message": f"the switch did not confirm off, then on: {said}", "steps": steps}
         steps.append(f"{done} at +{clock() - t0:.0f} s")
 
@@ -286,7 +295,8 @@ async def cycle_port(
         known |= _by_serial(on_port(machines, row, switch, port))
         records |= boot_records(row)  # until now they may be of the boot that was cut off
     except (SiteError, PortRefused) as e:
-        steps.append(f"not read again right after the toggle ({e}): a board that checked in just before it may count")
+        why = e if isinstance(e, PortRefused) else wrap_untrusted(str(e))
+        steps.append(f"not read again right after the toggle ({why}): a board that checked in just before it may count")
 
     timeline: list[str] = []
     boot: dict = {}  # what the site recorded of this boot
@@ -308,7 +318,7 @@ async def cycle_port(
             timeline.append(f"+{at:.0f} s: {boot_words(boot, row, records)}")
         back = [m for m in on_port(machines, row, switch, port) if _is_back(m, known.get(str(m.get("serial"))))]
         if back:
-            result["checked_in"] = f"welland:{back[0].get('hostname')}"
+            result["checked_in"] = f"welland:{guard(back[0].get('hostname'), 'hostname')}"
             timeline.append(f"+{at:.0f} s: {result['checked_in']} checked in")
             break
     if unread:

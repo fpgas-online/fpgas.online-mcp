@@ -5,11 +5,15 @@ broker op reads the site and calls these. Read-only: a switch port row keeps onl
 PORT_COLUMNS, so the page's action fields (PoE and link switching) never reach an agent.
 """
 
+import ipaddress
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .ssh import wrap_untrusted
+from .untrusted import TIME as _TIME
+from .untrusted import wrap_untrusted
 
 LIMIT = 8192  # the tool output limit
 DEFAULT_LIMIT = 20  # items per list section when the caller gives no limit
@@ -29,8 +33,7 @@ DEFAULT_SECTIONS = ("machine", "boards", "network", "switch_port")
 PAGED = {"boards": None, "boot_checks": None, "registrations": "last_confirmed", "events": "ts", "console": "at"}
 # Sections that are text the Pi sent (anyone can log in to a Pi and plant text): each is wrapped once.
 UNTRUSTED = {"boards", "boot_checks", "registrations", "events", "console"}
-UNTRUSTED_MACHINE = ("registered_model", "cameras")  # machine fields the Pi reports about itself
-UNTRUSTED_PORT = ("lldp_name", "lldp_port")  # what the device on a switch port announces
+UNTRUSTED_MACHINE = ("registered_model", "cameras")  # machine fields the Pi reports about itself: wrapped whole
 FALLBACK_UNAVAILABLE = ("boot_checks", "labels", "registrations", "events", "console")
 PORT_COLUMNS = [
     "switch",
@@ -67,6 +70,171 @@ MAX_DETAIL_TEXT = 400  # characters of one text in the detail: an uplink lists e
 SWITCH_KEYS = ("index", "name", "model", "status", "read_at", "known_issues", "empty_ports")
 PAGE_URL = "https://welland.fpgas.online/fleet/{serial}/"
 NOT_REGISTERED = "no host with this serial has registered"  # machine.json's 404 for a serial it does not know
+
+
+# --- what passes unwrapped -------------------------------------------------------------------------
+# Everything else the site publishes reaches an agent wrapped as untrusted (guard): much of it is text a Pi
+# sends, and anyone can log in to a Pi. A string passes unwrapped only when its key has a form below and the
+# string has that form; one that does not is wrapped, not dropped. A field the site adds later is wrapped
+# until a form is given here. Numbers, booleans and null carry no text and pass; so does "".
+# FORMS hold anywhere, also deep in what a Pi sends, where a Pi chooses keys too (a lease's or a route's extra
+# keys): so none of them can carry words. The forms of the site's own words (a switch's name, a known issue, a
+# netboot file) hold only where the tools read those (SWITCH_FORMS, BOOT_FORMS). ASCII only: "\d" would take
+# any script's digits.
+_A = re.ASCII
+_DIGITS = re.compile(r"\d{1,12}", _A)
+_NUMBER = re.compile(r"\d{1,12}(\.\d{1,6})?", _A)
+_SERIAL = re.compile(r"[0-9a-f]{8,16}", _A)
+_HOST = re.compile(r"pi-sw\d{1,2}-p\d{1,2}|pi\d{1,3}", _A)  # welland's and ps1's host names
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", _A)
+_MAC = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}", _A)
+# a Pi's page on its site, or its board page: "/fleet/<serial>/", "/fpgas/pi-sw1-p2.html"
+_PAGE = re.compile(
+    r"https://(welland|ps1|tinytapeout)\.fpgas\.online/(fleet/[0-9a-f]{8,16}/|fpgas/(pi-sw\d{1,2}-p\d{1,2}|pi\d{1,3})\.html)",
+    _A,
+)
+_SWITCH_PORT = re.compile(r"sw\d{1,2} p\d{1,2}", _A)  # machine.port, "sw1 p2"
+_SPEED = re.compile(r"\d{1,6}[KMG]?", _A)
+_COMMIT = re.compile(r"[0-9a-f]{7,40}", _A)
+_REPOS = "poe|site|infra|mcp|docs|tt|setup-pi|test-designs"
+_ISSUE = re.compile(rf"({_REPOS}) #\d{{1,6}}", _A)  # a known issue's name, "poe #16"
+_ISSUE_URL = re.compile(rf"https://github\.com/fpgas-online/fpgas\.online-({_REPOS})/issues/\d{{1,6}}", _A)
+_SWITCH_NAME = re.compile(r"sw-[a-z]{2,12}-[a-z0-9]{2,12}-[a-z0-9]{1,4}", _A)  # "sw-netgear-gsm7252ps-s2"
+_SWITCH_MODEL = re.compile(r"[a-z]{2,4}[0-9]{2,6}[a-z]{0,3}", _A)  # "gsm7252ps"
+_BOARD_ID = re.compile(  # "welland:pi-sw1-p2", "ps1:pi3", "tinytapeout:tt-ab2a48a7ee008dd9"
+    r"welland:pi-sw\d{1,2}-p\d{1,2}|ps1:pi\d{1,3}|tinytapeout:(tt-[0-9a-f]{16}|fpga-\d{1,3}|tt\d{2})", _A
+)
+_FILE = re.compile(r"[A-Za-z0-9_-]{1,24}(\.[A-Za-z0-9]{1,8})?", _A)  # a netboot file, "kernel8.img"
+
+
+def shown_id(name: object) -> str:
+    """A board's name for the tools' own words: as it is when it has the form of one, else wrapped."""
+    text = str(name)
+    return text if _BOARD_ID.fullmatch(text) else wrap_untrusted(text)
+
+
+def _is(pattern: re.Pattern) -> Callable[[str], bool]:
+    return lambda s: pattern.fullmatch(s) is not None
+
+
+def _one_of(*words: str) -> Callable[[str], bool]:
+    return lambda s: s in words
+
+
+def _is_ip(s: str) -> bool:
+    if "%" in s:  # an IPv6 scope id is any text after the "%": ipaddress accepts "fe80::1%any words"
+        return False
+    try:
+        ipaddress.ip_address(s)
+    except ValueError:
+        return False
+    return True
+
+
+def _host_or_serial(s: str) -> bool:
+    return _HOST.fullmatch(s) is not None or _SERIAL.fullmatch(s) is not None
+
+
+_TIMES = (
+    "generated_at", "as_of", "first_seen", "last_seen", "checked", "changed", "recorded", "last_ack", "expires",
+    "acked_at", "since", "receiving_since", "port_seen_at", "until", "at", "ts", "read_at", "lease_at", "netboot_at",
+    "leased_at", "built",
+)  # fmt: skip
+FORMS: dict[str, Callable[[str], bool]] = {
+    **{k: _is(_TIME) for k in _TIMES},
+    "serial": _is(_SERIAL),
+    "hostname": _is(_HOST),
+    "host": _host_or_serial,
+    "machines": _host_or_serial,  # a switch row's machines, by host name else serial
+    "boot_id": _is(_UUID),
+    "mac": _is(_MAC),
+    "macs": _is(_MAC),
+    "address": _is_ip,
+    "gateway": _is_ip,
+    "server": _is_ip,
+    "page": _is(_PAGE),
+    "board_page": _is(_PAGE),
+    "port": lambda s: _DIGITS.fullmatch(s) is not None or _SWITCH_PORT.fullmatch(s) is not None,
+    "verified_port": _is(_DIGITS),
+    "condition": _one_of("operational", "attention", "missing", "checking"),  # site views/fpgas.py CONDITION_KEYS
+    "check": _one_of("pass", "fail", "error", "missing", "verifying"),
+    "state": _one_of(  # systemd-networkd's operational states
+        "missing", "off", "no-carrier", "dormant", "degraded-carrier", "carrier", "degraded", "enslaved", "routable"
+    ),
+    "administrative_state": _one_of(
+        "pending", "initialized", "configuring", "configured", "unmanaged", "failed", "linger"
+    ),
+    "family": _one_of("ipv4", "ipv6"),
+    "scope": _one_of("global", "link", "host", "site", "nowhere"),
+    "poe_state": _one_of("delivering", "searching", "fault", "disabled"),
+    "speed": _is(_SPEED),
+    "vlan": _is(_DIGITS),
+    "watts": _is(_NUMBER),
+    "rx_errors": _is(_DIGITS),
+    "tx_errors": _is(_DIGITS),
+    "commit": _is(_COMMIT),
+}
+# a switch's summary in switches.json, which the site writes from its own settings
+SWITCH_FORMS = FORMS | {
+    "issue": _is(_ISSUE),
+    "url": _is(_ISSUE_URL),
+    "name": _is(_SWITCH_NAME),
+    "model": _is(_SWITCH_MODEL),
+    "status": _one_of("answering", "not answering"),  # site views/switches.py _status
+}
+# a port's boot record, which the gateway writes of the files it sent from its own folder
+BOOT_FORMS = FORMS | {"netboot_file": _is(_FILE)}
+
+# The keys of the site's machine.json, registry.json and switches.json that the tools pass on, and the tools' own
+# (site views/machine.py, views/switches.py, rootbuild.py, network.py at site main 4da018b). A key not here is a
+# name the site added later or one a Pi chose (the extra keys of a lease or a route): it and its value go,
+# wrapped together, into "unchecked_fields", so no such name reaches an agent unwrapped.
+KNOWN_KEYS = frozenset(SWITCH_FORMS | BOOT_FORMS) | frozenset(PORT_COLUMNS + list(PORT_DETAIL) + list(SWITCH_KEYS)) | {
+    # machine
+    "label", "model_full", "registered_model", "memory", "port_note", "condition_reason", "offered",
+    "offered_reason", "held", "by", "why", "board", "online", "uptime_s", "start", "reason", "rsts", "setup_port",
+    "cameras", "site_power_cycle", "result", "root", "image", "error",
+    # network
+    "interface", "last_ack_source", "current_boot", "addresses", "prefixlen", "valid_lifetime_s",
+    "preferred_lifetime_s", "default_routes", "metric", "protocol", "lease", "lifetime_s",
+    # labels
+    "missing", "field", "sent_by", "sent_by_title", "unread", "notes", "refusals", "kind", "text", "images", "title",
+    "png", "pdf", "label_input",
+    # console, beside its lines
+    "count", "partial", "receiver_late", "not_set_up",
+    # the tools' own: a port's detail, its boot record, a switch's summary
+    "macs_total", "lease_ago", "netboot_file", "kernel_sent", "words",
+}  # fmt: skip
+UNCHECKED = "unchecked_fields"
+
+
+def guard(
+    value: Any, key: str | None = None, whole: tuple[str, ...] = (), forms: dict[str, Callable[[str], bool]] = FORMS
+) -> Any:
+    """value as an agent may see it: every string wrapped as untrusted unless its key's form (in `forms`) holds.
+
+    Lists take their key's form for each item; a dict is guarded key by key, its keys not in KNOWN_KEYS wrapped
+    together with their values under UNCHECKED; a key in `whole` is wrapped whole whatever it holds."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        form = forms.get(key or "")
+        return value if value == "" or (form is not None and form(value)) else wrap_untrusted(value)
+    if isinstance(value, list):
+        return [guard(v, key, forms=forms) for v in value]
+    if isinstance(value, dict):
+        out = {
+            k: wrap_untrusted(v if isinstance(v, str) else _compact(v))
+            if k in whole and v is not None
+            else guard(v, k, forms=forms)
+            for k, v in value.items()
+            if k in KNOWN_KEYS
+        }
+        unknown = {str(k): v for k, v in value.items() if k not in KNOWN_KEYS}
+        if unknown:
+            out[UNCHECKED] = wrap_untrusted(_compact(unknown))
+        return out
+    return wrap_untrusted(_compact(value))
 
 
 def _compact(obj) -> str:
@@ -111,12 +279,10 @@ def port_view(row: dict, names: dict[str, str], switch: int | None = None) -> di
         value = row[key]
         if key == "machines":
             value = [names.get(m.get("serial"), m.get("serial")) if isinstance(m, dict) else m for m in value or []]
-        elif key in UNTRUSTED_PORT and value not in (None, ""):
-            value = wrap_untrusted(value if isinstance(value, str) else _compact(value))
         view[key] = value
     if "unregistered" in view:  # the page's mark, "?" or ""
         view["unregistered"] = bool(view["unregistered"])
-    return view
+    return guard(view)
 
 
 def port_detail(row: dict, names: dict[str, str]) -> dict:
@@ -134,7 +300,7 @@ def port_detail(row: dict, names: dict[str, str]) -> dict:
     detail["machines"] = [
         {
             "host": names.get(m.get("serial"), m.get("serial")),
-            "label": wrap_untrusted(str(m["label"])) if m.get("label") else None,  # has the model the Pi reports
+            "label": str(m["label"]) if m.get("label") else None,  # has the model the Pi reports
             "condition": m.get("condition"),
             "lease_at": m.get("lease_at") or None,
             "lease_ago": m.get("lease_ago") or None,
@@ -143,7 +309,7 @@ def port_detail(row: dict, names: dict[str, str]) -> dict:
         for m in row.get("machines") or []
         if isinstance(m, dict)
     ]
-    return detail
+    return guard(detail, forms=BOOT_FORMS)
 
 
 def find_port(switches: list[dict], serial: str | None, hostname: str | None) -> tuple[int | None, dict] | None:
@@ -251,30 +417,41 @@ def _newest_first(items: list, key: str | None) -> list:
 def _section(name: str, data: dict, names: dict[str, str], offset: int, limit: int) -> _Section:
     value = data.get(name)
     extra = None
-    if name == "machine" and isinstance(value, dict):
-        value = {
-            k: wrap_untrusted(v if isinstance(v, str) else _compact(v))
-            if k in UNTRUSTED_MACHINE and v is not None
-            else v
-            for k, v in value.items()
-        }
+    if name == "machine":
+        value = guard(value, whole=UNTRUSTED_MACHINE)
     elif name == "network" and value is None and data.get("network_error"):
-        value = {"error": data["network_error"]}
+        value = guard({"error": data["network_error"]})
+    elif name in ("network", "labels"):
+        value = guard(value)
     elif name == "switch_port" and isinstance(value, dict):
         value = port_view(value, names, data.get("switch_index"))
     elif name == "switch_port" and value is None and data.get("switch_port_error"):
-        value = {"error": data["switch_port_error"]}
+        value = guard({"error": data["switch_port_error"]})
+    elif name == "switch_port":
+        value = guard(value)
     elif name == "console":
         if isinstance(value, dict):
-            extra = {k: v for k, v in value.items() if k != "lines"}
+            extra = guard({k: v for k, v in value.items() if k != "lines"})
             value = value.get("lines") or []
         else:
-            value = {k: data[f"console_{k}"] for k in ("error", "not_set_up") if data.get(f"console_{k}")} or None
+            value = (
+                guard({k: data[f"console_{k}"] for k in ("error", "not_set_up") if data.get(f"console_{k}")}) or None
+            )
     if name in PAGED and isinstance(value, list):
         items = _newest_first(value, PAGED[name])
         shown = max(0, min(limit, len(items) - offset))
         return _Section(name, items[offset:], len(items), offset, shown, shown, extra)
     return _Section(name, value)
+
+
+def _safe_page(page: Any, serial: Any) -> str:
+    """The page to name in the tool's own words: the site's, if it has the form of a page of ours, else the one
+    the serial gives, else the fleet list."""
+    if isinstance(page, str) and _PAGE.fullmatch(page):
+        return page
+    if isinstance(serial, str) and _SERIAL.fullmatch(serial):
+        return PAGE_URL.format(serial=serial)
+    return PAGE_URL.format(serial="").rstrip("/") + "/"
 
 
 def details(
@@ -294,10 +471,10 @@ def details(
     """
     limit = DEFAULT_LIMIT if limit is None else limit
     serial = data.get("serial")
-    page = data.get("page") or PAGE_URL.format(serial=serial)
-    head = {**(head or {}), "serial": serial, "page": page}
+    head = {**(head or {}), **guard({"serial": serial, "page": data.get("page") or PAGE_URL.format(serial=serial)})}
+    page = _safe_page(data.get("page"), serial)  # the tool's own notes name it unwrapped
     if data.get("generated_at"):
-        head["as_of"] = data["generated_at"]
+        head["as_of"] = guard(data["generated_at"], "as_of")
     unavailable = [s for s in sections if s in (data.get("unavailable") or [])]
     secs = [_section(n, data, names, offset, limit) for n in sections if n not in unavailable]
     for s in secs:
@@ -415,13 +592,14 @@ def switch_ports(
     at most LIMIT bytes. board is (serial, hostname). LookupError when the switch or board is not found."""
     chosen = [s for s in switches if _switch_matches(s, switch)]
     if not chosen:
-        known = ", ".join(f"{s.get('index')} ({s.get('name')})" for s in switches)
+        names = [(guard(s.get("index")), guard(s.get("name"), "name", forms=SWITCH_FORMS)) for s in switches]
+        known = ", ".join(f"{index} ({name})" for index, name in names)
         raise LookupError(f"no switch {switch}; the switches are {known}")
     target = None
     if board is not None:
         target = find_port(chosen, *board)
         if target is None:
-            raise LookupError(f"no switch port lists {board[1]} now")
+            raise LookupError(f"no switch port lists {guard(board[1], 'hostname')} now")
     rows, used, shown = [], [], []
     for s in chosen:
         mine = []
@@ -441,9 +619,9 @@ def switch_ports(
             mine.append([view.get(c) for c in PORT_COLUMNS])
         rows += mine
         if mine or (target is None and port is None and not problems and not unregistered):
-            used.append({k: s.get(k) for k in SWITCH_KEYS})
+            used.append(guard({k: s.get(k) for k in SWITCH_KEYS}, forms=SWITCH_FORMS))
     if not used:
-        used = [{k: s.get(k) for k in SWITCH_KEYS} for s in chosen]
+        used = [guard({k: s.get(k) for k in SWITCH_KEYS}, forms=SWITCH_FORMS) for s in chosen]
     rest = rows[offset:]
     asked = len(rest) if limit is None else min(limit, len(rest))
     level = 0  # how far the switch summaries are shortened (_summaries)
