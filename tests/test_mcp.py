@@ -1136,14 +1136,16 @@ async def test_a_sites_error_in_fleet_details_and_switch_ports_comes_back_wrappe
             assert MARKER in text and marker_only_wrapped(text), text
 
 
-def mark_unchecked(obj, key=None):
+def mark_unchecked(obj, key=None, extra_keys=False):
     """obj with every string that the tools do not pass on as checked (fleet.FORMS) made MARKER: the site's free
     text, and any string of the wrong form. What the tools return then holds MARKER only inside wrappers, unless
-    a tool passes on a string it did not check."""
+    a tool passes on a string it did not check. With extra_keys every object also gets a key MARKER: a name the site
+    adds later, or one a Pi chose."""
     if isinstance(obj, dict):
-        return {k: mark_unchecked(v, k) for k, v in obj.items()}
+        marked = {k: mark_unchecked(v, k, extra_keys) for k, v in obj.items()}
+        return marked | {MARKER: MARKER} if extra_keys else marked
     if isinstance(obj, list):
-        return [mark_unchecked(v, key) for v in obj]
+        return [mark_unchecked(v, key, extra_keys) for v in obj]
     if not isinstance(obj, str) or obj == "":
         return obj
     form = fleet.FORMS.get(key or "")
@@ -1151,28 +1153,71 @@ def mark_unchecked(obj, key=None):
 
 
 def strings_with_marker_outside(obj, path="") -> list[str]:
+    """The paths of every string, and every object key, that holds MARKER outside a wrapper."""
     if isinstance(obj, dict):
-        return [p for k, v in obj.items() for p in strings_with_marker_outside(v, f"{path}.{k}")]
+        keys = [f"{path}.<key {k!r}>" for k in obj if not marker_only_wrapped(str(k))]
+        return keys + [p for k, v in obj.items() for p in strings_with_marker_outside(v, f"{path}.{k}")]
     if isinstance(obj, list):
         return [p for i, v in enumerate(obj) for p in strings_with_marker_outside(v, f"{path}[{i}]")]
     return [path] if isinstance(obj, str) and not marker_only_wrapped(obj) else []
 
 
-async def test_fleet_details_and_switch_ports_pass_on_no_unchecked_text(stack, monkeypatch):
-    """Every string of machine.json, registry.json and switches.json that is not of a checked form is made MARKER;
-    no tool answer may then hold MARKER outside a wrapper. A field the site adds is covered without a change here."""
+OTHERS = "welland:pi-sw2-p41"  # offered; another session claims it in the test below
+HELD = "pi-sw2-p42"  # offered; held in the test below
+
+
+async def test_no_tool_passes_on_unchecked_text(stack, monkeypatch):
+    """Every tool, called on data in which every string that is not of a checked form is MARKER: the site's pages
+    (machine.json, registry.json, switches.json, a Tiny Tapeout board's status and the site's list of boards, every
+    object with a key MARKER too), another session's claim (its holder, purpose and override reason), a hold, the
+    in-use signals and a command's output. No answer may hold MARKER outside a wrapper, in a string or a key. A field
+    the site adds is covered without a change here. Not covered here: what the real power cycle and in-use check
+    write (the stack fakes them; test_power and test_inuse test those)."""
     for path, name in (
         (MACHINE_PATH, "welland_machine.json"),
         (("welland.fpgas.online", "/fleet/00000000665fad00/machine.json"), "welland_machine_tt.json"),
         (("welland.fpgas.online", "/management/switches.json"), "welland_switches_full.json"),
-        (("welland.fpgas.online", "/fleet/registry.json"), "welland_registry.json"),
+        (("tinytapeout.fpgas.online", "/board/tt-ab2a48a7ee008dd9/status.json"), "tt_status_reachable.json"),
     ):
-        data = mark_unchecked(json.loads((FIX / name).read_text()))
+        data = mark_unchecked(json.loads((FIX / name).read_text()), extra_keys=True)
         stack.site.override[path] = httpx.Response(200, json=data)
+    registry = mark_unchecked(json.loads((FIX / "welland_registry.json").read_text()), extra_keys=True)
+    machines = registry["machines"]
+    odd = json.loads(json.dumps(next(m for m in machines if m["hostname"] == "pi-sw1-p10")))
+    machines.append(odd | {"hostname": MARKER, "serial": "0000000012345678"})  # a name of no form
+    held = next(m for m in machines if m["hostname"] == HELD)
+    held["held"] = {"board": MARKER, "until": "2026-12-30T10:00:00+00:00", "since": MARKER, "by": MARKER, "why": MARKER}
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+    home = (FIX / "tt_home.html").read_text().replace("</body>", f'<a href="/board/{MARKER}/">x</a></body>')
+    stack.site.override[("tinytapeout.fpgas.online", "/")] = httpx.Response(200, text=home)
     read_ms = min(s["read_from_ms"] for s in json.loads((FIX / "welland_switches_full.json").read_text())["switches"])
     monkeypatch.setattr(port_cycle, "wall_s", lambda: read_ms / 1000 + 1)
+    async with stack.session(holder=MARKER) as other:
+        theirs = await call(other, "claim_board", board=OTHERS, purpose=MARKER, override_reason=MARKER)
+        ok(theirs)
+    stack.inuse.verdict = Verdict("idle", [MARKER], "2026-11-26T12:00:00Z")
+    sw, port = (int(x) for x in OTHERS.removeprefix("welland:pi-sw").split("-p"))
     async with stack.session() as c:
+        claimed = await call(c, "claim_board", board=WELLAND, purpose=MARKER, override_reason=MARKER)
+        mine = ok(claimed)
         answers = {
+            "guide": await call(c, "guide"),
+            "claim_board": claimed,
+            "claim_board, another session's own": theirs,
+            "list_boards": await call(c, "list_boards"),
+            "board_status": await call(c, "board_status", board=WELLAND),
+            "board_status, a held Pi": await call(c, "board_status", board=f"welland:{HELD}"),
+            "board_status, the other's": await call(c, "board_status", board=OTHERS),
+            "board_status, a Tiny Tapeout board": await call(c, "board_status", board=TT_CHIP),
+            "board_status, a name of no form": await call(c, "board_status", board=f"welland:{MARKER}"),
+            "claim_board, a claimed board": await call(c, "claim_board", board=OTHERS, purpose="t"),
+            "claim_board, a held Pi": await call(c, "claim_board", board=f"welland:{HELD}", purpose="t"),
+            "connect": await call(c, "connect", board=WELLAND),
+            "connect, a claimed board": await call(c, "connect", board=OTHERS),
+            "run": await call(c, "run", board=WELLAND, command=f"echo '{MARKER}'"),
+            "run, a claimed board": await call(c, "run", board=OTHERS, command="true"),
+            "power_cycle, a claimed board": await call(c, "power_cycle", board=OTHERS),
+            "power_cycle": await call(c, "power_cycle", board=WELLAND),
             "fleet_details": await call(c, "fleet_details", board=WELLAND, sections=["all"]),
             "fleet_details of a Tiny Tapeout board": await call(c, "fleet_details", board=TT_CHIP),
             "switch_ports": await call(c, "switch_ports"),
@@ -1180,16 +1225,24 @@ async def test_fleet_details_and_switch_ports_pass_on_no_unchecked_text(stack, m
             "switch_ports, a board": await call(c, "switch_ports", board=WELLAND),
             "switch_ports, no such switch": await call(c, "switch_ports", switch=9),
             "cycle_port, refused": await call(c, "cycle_port", switch=1, port=2, purpose="t", override_reason="y"),
+            "cycle_port, a claimed board's port": await call(
+                c, "cycle_port", switch=sw, port=port, purpose="t", override_reason="y"
+            ),
+            "release_board": await call(c, "release_board", claim_id=mine["claim_id"]),
         }
+    assert {name.partition(",")[0].split(" of ")[0] for name in answers} == TOOLS
+    outside = {}
     for name, result in answers.items():
         text = text_of(result, 8192)
-        if "," not in name:  # the plain answers succeed and carry the marked text
-            assert not result.is_error and MARKER in text, (name, text[:400])
+        if name in ("list_boards", "board_status", "fleet_details", "switch_ports", "run"):
+            assert not result.is_error and MARKER in text, (name, text[:400])  # the marked text reached them
         try:
             body = json.loads(text)
         except ValueError:
             body = text
-        assert not strings_with_marker_outside(body), (name, strings_with_marker_outside(body), text[:400])
+        if paths := strings_with_marker_outside(body):
+            outside[name] = paths[:6]
+    assert not outside, "MARKER outside a wrapper in:\n" + "\n".join(f"{k}: {v}" for k, v in sorted(outside.items()))
 
 
 async def test_a_sites_error_before_a_port_cycle_comes_back_wrapped(stack):
