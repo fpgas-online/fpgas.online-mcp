@@ -189,7 +189,9 @@ A claim file looks like:
   "override_reason": null,
   "tt_state_at_claim": null,
   "host": null,
-  "allow_unoffered": false
+  "allow_unoffered": false,
+  "verdict_at_claim": "idle",
+  "held_at_claim": null
 }
 ```
 

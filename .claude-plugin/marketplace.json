@@ -8,7 +8,7 @@
     {
       "name": "fpgas-online",
       "source": "./",
-      "description": "Guidance and copy-and-run command examples for using the FPGA and Tiny Tapeout boards on fpgas.online."
+      "description": "Skill, MCP server and CLI for using the FPGA and Tiny Tapeout boards on fpgas.online: board lists, claims, shared ssh, power-cycling."
     }
   ]
 }

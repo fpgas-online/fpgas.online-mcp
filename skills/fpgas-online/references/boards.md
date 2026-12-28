@@ -75,8 +75,9 @@ link, with `boot_check`, `boards` and `switch_port`). Switch ports (link, PoE po
 https://welland.fpgas.online/management/ (read it only; never use its buttons).
 
 Each offered host has a page, `https://welland.fpgas.online/fpgas/<hostname>.html`, and an
-ssh port derived from `port` (`sw1 p2` is 10222; rule in ssh.md). The page list is the same
-set as the offered hosts:
+ssh port derived from `port` (`sw1 p2` is 10222; rule in ssh.md). The page list is the offered
+hosts, less a Pi none of whose boards this page shows: a Pi whose only board is a Tiny Tapeout
+chip board (see the end of this page):
 
 ```sh
 curl -sS -A fpgas-online-skill https://welland.fpgas.online/fpgas/ |

@@ -1,9 +1,14 @@
 # Power-cycling a board
 
-A power-cycle switches the board's PoE port off, waits half a second, and switches it on.
-The host reboots from the network, so **everything on it is lost**: every ssh session,
-your files in `~/Uploads`, the loaded design. It also ends anybody else's session on that
-board. Do it only when the board is hung or you need a clean start, never on a board that
+A power-cycle switches the board's PoE port off and, after an off time, on again. How long
+the off lasts is a setting of the site's switch service (`site_snmp_switch_owed_on_finisher`
+in fpgas.online-infra): half a second where it is off, the default; where it is on, the
+service's switch poller switches the port on after a longer off, about 10 s at welland
+(infra `ansible/inventory/host_vars/fpgas.online.yml`). The host reboots from the network,
+so **everything on it is lost**: every ssh session and your files in `~/Uploads`. A design
+loaded into a board's FPGA is usually lost too, but an Acorn's FPGA can keep its old design
+when its Pi restarts: do not count on a cycle to clear it. It also ends anybody else's
+session on that board. Do it only when the board is hung or you need a clean start, never on a board that
 someone is using (in-use.md), and tell the user before you do it.
 
 Full docs: https://docs.fpgas.online/en/latest/user/boards/reset.html
@@ -89,9 +94,10 @@ if [ -n "$up" ] && [ "$up" -lt $(( $(date +%s) - T0 )) ]; then echo "back: up $u
 
 ## The request
 
-One POST, no login. It must carry `Content-Type: application/json`. Do not add `Origin` or
-`Sec-Fetch-Site` (the site refuses a cross-site request with 403 `refused a ... request`;
-a plain `curl` sends neither, which is accepted). A request without the JSON
+One POST, no login. It must carry `Content-Type: application/json`. Besides that header the
+site reads only `Sec-Fetch-Site`: a request whose `Sec-Fetch-Site` is anything but
+`same-origin` is refused with 403 `refused a ... request`. A plain `curl` sends no
+`Sec-Fetch-Site`, which is accepted, so do not add one. A request without the JSON
 content type gets 403 `expected Content-Type: application/json; nothing was sent to the switch`.
 
 The body names the switch port. Take it from the host name (boards.md): `port` is a
@@ -125,8 +131,11 @@ curl -sS -A fpgas-online-skill -X POST -H 'Content-Type: application/json' \
   -d '{"port":"2","switch":1}' https://welland.fpgas.online/snmp/toggle
 ```
 
-Returns after about 1-2 s with `{"2": ["off", "on"]}` (the switch's confirmed state after
-each step; the key is the port). For ps1 use
+The answer depends on the site's setting above (the key is the port). Where the switch poller
+does not finish the cycle, the request returns once the switch confirmed both steps, with
+`{"2": ["off", "on"]}`, the switch's confirmed state after each step. Where it does (welland), the request returns
+once the switch took the off, with `{"2": ["off", "pending"]}`, and the port is switched on
+after the off time. For ps1 use
 `-d '{"port":"<N>"}' https://ps1.fpgas.online/snmp/toggle`.
 
 Other answers (JSON `{"error": ...}`): 403 not a board this site offers (nothing was
@@ -244,24 +253,22 @@ done
 [ -n "$back" ] || { echo "NOT restarted/back: daemon uptime ${u:-unreachable}, was $U at T0" >&2; false; }
 ```
 
-### Measured return times (2026-11-24)
+### How long it takes
 
-| Site | Host | Request returned | Back |
-| --- | --- | --- | --- |
-| welland | `pi-sw1-p2` (Fomu) | 1.0 s | registry `last_seen` newer at about 62 s, ssh answered at 67 s (boot-id loop, second run: back at 76 s) |
-| ps1 | `pi21` | 1.6 s | ssh answered at 15.6 s, but the boot id never changed: no reboot |
-| tinytapeout | not measured | | no idle reachable board existed |
-
-These are one measurement each at 10 s polling; plan for a welland board to take a minute
-or two. Give up at 5 minutes.
+Plan for one and a half to three minutes, by board; the docs' Reset page
+(https://docs.fpgas.online/en/latest/user/boards/reset.html) gives dated records for some
+welland boards. Give up at 5 minutes.
 
 ## If it does not come back
 
 Stop. Do not send another toggle (it is held for 60 s and a hung board does not need a
 cascade of cycles). Tell the user: which host, the time of the request, the response body,
 the last `last_seen` or `status.json`, and what ssh printed. Check `/snmp/status` once
-(read-only): `{"state": "on"}` means the port has power and the host itself is not booting:
-stop there. Only if it says `off` (the port was left off) may you send one more `toggle`,
-after the hold, once; if that does not help, it needs a person.
+(read-only). Its `state` is the port's PoE setting, not whether power flows: `{"state": "on"}`
+means the port is switched on. On welland and tinytapeout, read the port's PoE state too
+(step 4 above): `delivering` means the host has power and is not booting: stop there;
+`searching` means nothing is drawing power, which the user must look at. Only if `state` says
+`off` (the port was left off) may you send one more `toggle`, after the hold, once; if that
+does not help, it needs a person.
 
 Afterwards, close your master again (`ssh -O exit`) so the next ssh makes a fresh one.

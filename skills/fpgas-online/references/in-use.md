@@ -6,9 +6,8 @@ files, check that nobody else is on the board, and **skip a board that is in use
 
 Full docs: https://docs.fpgas.online/en/latest/user/index.html
 
-**A login is not use.** Hosts keep old ssh connections for days (other people's
-`ControlPersist` masters, the site's own checks), so a count of logins says little. Look
-for recent activity. The rule used below:
+**A login is not use.** An ssh connection can stay open with nothing running in it, so a
+count of logins says little. Look for recent activity. The rule used below:
 
 > Activity in the last **5 minutes (300 s)**: a key press in tmux, an ssh terminal in use, or
 > a change in `~/Uploads`, means in use, and so does any command running for another login.
@@ -29,8 +28,8 @@ ps1) put every interactive login into the shared tmux session `default` (through
 own named `default-N`), so a human shows up as an ssh terminal plus a **tmux client**, and their shell runs under the
 tmux server. An open web terminal reads `idle` after 5 minutes without a key press.
 
-A login from a terminal program the Pi has no description of (at welland on 17 Dec 2026: kitty,
-foot, wezterm, ghostty), or with `TERM=dumb`, gets a plain bash outside the session, a direct child
+A login from a terminal program the Pi has no description of (setup-pi's zprofile names kitty,
+foot, wezterm and ghostty), or with `TERM=dumb`, gets a plain bash outside the session, a direct child
 of `sshd: pi@pts/N`. So does a person who logged in with `ssh -t pi@<board> plain`. `commands
 running for other logins` lists that shell for as long as the login lasts, so it always reads
 `in use`.
@@ -73,8 +72,8 @@ tmin=$(printf '%s\n' "$t" | awk -v now="$now" 'NF { i=($1 ~ /^[0-9]+$/ && $1 > 0
   cannot "tmux clients (awk failed)"
 # a job left running in a tmux window (a build started in the web terminal) has no sshd parent:
 # a window is busy when its process has a child (a command, a script, a `job &`) or is itself not
-# a shell or the help window's tail. A pane that has ended (kept by remain-on-exit, as the help
-# window is since setup-pi 0.0.post126) runs nothing and gives an empty line. A window counts while
+# a shell or the help window's tail. A pane that has ended (kept by remain-on-exit, as setup-pi's help
+# window was from 0.0.post126 until its PR 39) runs nothing and gives an empty line. A window counts while
 # its session had a key press in the last $win s (#{session_activity}: key presses and attaching
 # move it, output does not), or when tmux gives no such time; otherwise it is listed as idle with
 # the minutes since the last key press
@@ -182,8 +181,10 @@ It reuses your master connection from ssh.md (the first call opens it). It print
   old connections from the site gateway were listed with nothing running in them.
 - `tmux clients` lists attached terminals with their idle seconds (the key-press clock of
   that client, `#{client_activity}`). A client with a key press under 300 s means in use.
-  `tmux: no clients (...)` means tmux has no server: no interactive terminal is open (the
-  server exits when the last one closes).
+  `tmux: no clients (...)` means tmux has no server running. On a Pi set up by
+  fpgas.online-setup-pi that is so only before the first interactive login since boot: the
+  shared session's help window then keeps the server running with no terminal attached, and
+  an empty `tmux clients` list means no terminal is attached.
 - `tmux windows running a program` lists tmux windows whose process has a child process (a
   command, a script, a backgrounded `job &`), or is itself not a shell (`zsh`, `bash`, `sh`)
   or the help window's `tail` (a build or capture someone started in the web terminal), and
@@ -198,7 +199,7 @@ It reuses your master connection from ssh.md (the first call opens it). It print
   so it is not use, but the program is still running: tell the user which one your work would
   disturb.
 - `ssh terminals` lists logins that have a terminal, with idle time from `who -u` (accurate
-  to the minute; `old` counts as a day; the script finds the idle field by its shape, so a
+  to the minute; `old` counts as 999999 s; the script finds the idle field by its shape, so a
   different column layout is tolerated). A terminal that sshd has and `who` does not list
   shows `(not-in-who)`, with the idle time of the terminal itself. This covers a terminal
   that is not in tmux.
@@ -226,7 +227,7 @@ An idle host prints (measured on ps1 `pi21`; the six lines are old connections f
 site gateway, listed but not use; `::ffff:` is how the host writes an IPv4 address):
 
 ```
-you: 87.121.95.37 port 43804
+you: 203.0.113.7 port 50000
 other ssh connections (address:port):
   ::ffff:<gateway address>:57646
   ... five more lines like it
@@ -255,7 +256,7 @@ terminal; measured on `pi21`) prints:
 
 ```
 other ssh connections (address:port):
-  ::ffff:87.121.95.37:54628
+  ::ffff:203.0.113.7:50001
 tmux: no clients (no server running on /tmp/tmux-1000/default)
 tmux clients:
 tmux windows running a program:
@@ -280,12 +281,12 @@ tells them apart):
 
 ```
 other ssh connections (address:port):
-  ::ffff:87.121.95.37:54438
+  ::ffff:203.0.113.7:50002
 tmux clients:
   /dev/pts/0 default-0 idle 12 s
 tmux windows running a program:
 ssh terminals (who -u):
-  pts/0 (87.121.95.37) idle >= 0 s
+  pts/0 (203.0.113.7) idle >= 0 s
 newest change in ~/Uploads: 5495 s ago
 commands running for other logins:
 active: tmux client, 12 s ago
@@ -293,9 +294,9 @@ active: ssh terminal, 0 s ago
 verdict: in use
 ```
 
-A terminal login that is not in tmux (`ssh -tt host 'sleep 25'`, also a test demonstration
-not to repeat) shows only the `ssh terminals` line and `active: ssh terminal`. Read the last line; the script's exit
-status is not used.
+A terminal login that is not in tmux shows in the `ssh terminals` line and as `active: ssh
+terminal`. Read the last line. The MCP tools take a non-zero exit status of the script as
+`unknown`; run by hand, read the last line all the same.
 
 ### Recognising the website's terminal
 
@@ -340,8 +341,7 @@ count, not the connection list.
   sessions that share its broker, not by visitors or by agents on other machines. On the
   boards themselves there is no claim or reservation: the `/run/fpgas-online/` files on
   welland hosts (`arty.lock`, `fomu.lock`, `netv2.lock`, `tt-fpga.lock`, `verify.json`)
-  belong to the host's own board check, are root-owned and empty, and were not held when
-  looked at; they are not a way to claim a board. ps1 hosts have no `/run/fpgas-online/` at all. Do not rely on them.
+  belong to the host's own board check; they are not a way to claim a board. ps1 hosts have no `/run/fpgas-online/` at all. Do not rely on them.
 - **Quiet non-interactive work is only partly seen.** A second agent's command shows while it
   runs (the `commands running` signal), but an old master of theirs that is only holding a
   transfer or forward open, a command that has finished and left results to be collected, or
@@ -371,11 +371,12 @@ curl -sS -A fpgas-online-skill "https://tinytapeout.fpgas.online/board/$S/status
 ```
 
 For a connected, idle board it prints `{"reachable":true,"clients":0,"idle":"loaded"}`; for a
-slug with no board `{"reachable":false,"clients":null,"idle":null}` (the response is
-`{"reachable": false, "error": "not connected"}`).
+slug the site lists but no Pi reports `{"reachable":false,"clients":null,"idle":null}` (the
+response is `{"reachable": false, "error": "not connected"}`). A slug the site does not list
+answers HTTP 404.
 
 - `clients` is the number of open serial connections to the board. A person on the board
-  page's terminal or live view counts, and so does any agent with a serial connection. It is
+  page's terminal counts, and so does any agent with a serial connection. It is
   a live count but **lags**: the site caches `status.json` for 5 s and the page polls every
   10 s. It briefly also counts the daemon's own REPL connection and an HTTP enable (a false
   "in use", which is safe), and a visitor whose WebSocket arrives while the daemon has the
@@ -390,8 +391,10 @@ slug with no board `{"reachable":false,"clients":null,"idle":null}` (the respons
   design somebody loaded is still on the board, but nobody is connected and nothing has
   happened for the 60 s quiet time: a design left behind is not someone using the board, so
   it counts as idle like `loaded`, and your work replaces it (say which design you replaced).
-  `left: the SDK is not running` is the state the Pi's boot check leaves after every boot of
-  an FPGA board (it never starts the SDK); it is idle the same way. `board not
+  After a boot the Pi's boot check leaves an FPGA board running its own design without the
+  SDK; while nobody has used the board since, the state says `loaded`. A board without the
+  SDK otherwise says `left: the SDK is not running` (a visitor soft-reset it at the raw REPL,
+  for example); it is idle the same way. `board not
   present` and `failed: ...` are not idle either. A chip board normally says `not an fpga
   board`, and `in use` as above; nothing else it says is about use. It has its own rule below.
   `idle_display` is `null` when the board is not reachable, or when its Pi runs without an
@@ -399,9 +402,10 @@ slug with no board `{"reachable":false,"clients":null,"idle":null}` (the respons
   `clients` alone, which misses a visitor who is held.
 - `board.present: false` means the Pi does not see the board on USB: unknown, for both kinds.
 - **Idle** (FPGA board) is `reachable: true`, `clients: 0` and `idle_display.state` `loaded`
-  or `left: <design>` on two reads at least 15 s apart. Anything else is not idle.
+  or `left: <design>` on two reads at least 20.5 s apart (15 s, plus the site's 5 s cache).
+  Anything else is not idle.
 - **Idle** (chip board) is `reachable: true`, `board.present: true`, `clients: 0` and
-  an `idle_display.state` other than `in use` on two reads at least 15 s apart. `clients`
+  an `idle_display.state` other than `in use` on two reads at least 20.5 s apart. `clients`
   above 0 or `in use` is in use; anything unreadable is unknown.
 - **A welland Pi that carries a Tiny Tapeout board** (a registry board whose `type` starts
   with `TT`) is in use when that board is: the registry board's `id` is the board's USB serial
@@ -415,7 +419,7 @@ Nothing is changed by these GETs; poll at most every 10 s.
 ## What to do
 
 - In use: do not cycle, do not load, do not write to `~/Uploads`. Pick another host
-  (boards.md) or tell the user who and since when (the `tmux clients` line).
+  (boards.md) or tell the user what the check showed (the `active:` lines and their times).
 - Idle: go ahead, and tell the user, naming any program still running in an idle tmux
   window. Run the check again just before a destructive step.
 - Unsure: ask.

@@ -28,7 +28,7 @@ permission system and not retried.
 |------|-------|------------------------|---------------|
 | FPGA (`kind: fpga`) | `fpga-N` | yes: `/api/board/<slug>/designs`, enable, bitstream | yes |
 | Chip (`board.chip: asic`; `kind` shows `other`) | `tt-<usb serial>` (a chip's own slug, such as `tt06`, is a page that names its boards, not a board) | no: the API answers 404 `not an fpga board` | yes, see below |
-| KianV | `kianv-*` | no | no: the page offers no controls (code: 503 `board not ready`) |
+| KianV | listed under KianV on the home page | as a chip board: a KianV entry with a chip board connected is that chip board, and its page is the chip board's | as a chip board; a KianV slug with no live board behind it answers 404 `no such live board` |
 
 A chip board runs one fixed chip, chosen on the board page with the Commander, not by this API. An
 FPGA board loads designs (bitstreams for an iCE40) into its FPGA. A serial bridge exists only for
@@ -36,8 +36,10 @@ FPGA and chip boards whose Pi passed its boot check since it last booted: until 
 WebSocket answers 503 `board not ready` (from the site's code), and 404 when no live board is
 behind the slug. Neither gets better by retrying in a loop: tell the user.
 
-Board SDK versions differ per board (seen: 3.0.7 and 3.1.1; `project_index` an integer on one,
-a string like `'3-0'` on another): do not assume one board's Commander code works on another.
+The FPGA boards run the Tiny Tapeout MicroPython SDK, release 3.1.1: on 24 December 2026 all
+four welland FPGA boards said so in their boot check's record
+(https://docs.fpgas.online/en/latest/boards/tt-fpga/overview/firmware.html).
+
 On the chip boards the Pmod HAT ties `ui_in[1:3]` to `uio[1:3]`, so a project that drives `uio`
 there fights the RP2350.
 
@@ -93,8 +95,8 @@ curl -sS -A fpgas-online-skill "https://tinytapeout.fpgas.online/api/board/$S/de
 Prints `{"enabled": "<design name>", "names": [...]}`. `enabled` is the design now loaded;
 it is `idle_display` while the daemon's own idle animation runs (that name is not in the list and
 cannot be enabled or uploaded). Each design has `name`, `title`, `author`, `description`,
-`docs_url`, `repo_url`, `clock_hz`, `pinout{ui_in,uo_out,uio}` and `source` (`demo` or
-`upload`). **The list order differs per board** (`fpga-3` has 6 designs, `fpga-4` has 11): select
+`docs_url`, `repo_url`, `clock_hz`, `pinout{ui_in,uo_out,uio}` and `source`: `demo`, `upload`,
+or `library` (a design from the site's library, with its `size` and empty metadata). **The list order differs per board** (`fpga-3` has 6 designs, `fpga-4` has 11): select
 by `name`, never by position:
 
 ```sh
@@ -133,8 +135,7 @@ gives it 25 s). Without the cookie and header Django answers 403. Other answers 
 `no such design`, 409 another task is running on the board, 503 board not present or not ready,
 502 the load failed (read the `detail`). Do not retry blindly on 409 or 502.
 
-A design change takes about 12 s on an FPGA board (bitstream load) and about 5 s on a chip
-board (observed). Confirm by polling, at most every 10 s, until `enabled` is the name:
+Confirm by polling, at most every 10 s, until `enabled` is the name:
 
 ```sh
 for i in 1 2 3 4 5 6; do
@@ -150,16 +151,21 @@ then `left: <design>` (with `tt_um_factory_test` the idle display replaces it, `
 
 ## Upload a bitstream (not exercised live: no idle board)
 
-FPGA boards only (the FPGA is an iCE40UP5K). Same cookie and header as above, a multipart form
-with `name` and `file`:
+FPGA boards only (the FPGA is an iCE40UP5K). The same cookie and header as above, read again here
+because the previous block removes its cookie jar, and a multipart form with `name` and `file`:
 
 ```sh
+S=fpga-2
+J=tt-cookies.txt    # cookie jar, removed below
+curl -sS -A fpgas-online-skill -c "$J" -o /dev/null "https://tinytapeout.fpgas.online/board/$S/"
+T=$(awk '$6 == "csrftoken" { print $7 }' "$J")
 curl -sS -A fpgas-online-skill -b "$J" -X POST -H "X-CSRFToken: $T" \
   -H "Referer: https://tinytapeout.fpgas.online/board/$S/" -F name=my_design -F file=@my_design.bin \
   "https://tinytapeout.fpgas.online/api/board/$S/bitstream"
+rm -f "$J"
 ```
 
-(Set `J` and `T` as in the previous section.) Limits, from the code: file at most 256 KiB
+Limits, from the code: file at most 256 KiB
 (262144 bytes; the site and the Pi both answer 400 above that); `name` matches
 `^[a-z0-9_]{1,40}$`, is not one of the board's bundled design names (409) and is not
 `idle_display` (409); the file must be an iCE40 bitstream (the bytes `7E AA 99 7E` in its first
@@ -246,4 +252,5 @@ done
 A design that stays (`left: <design>`) is fine: it counts as idle for the next user, who
 replaces it. If it shows `failed: ...` or never settles, say so; do not
 power-cycle to force it (power.md, only for a board that is actually down). An upload of yours
-stays on the Pi until 16 newer ones push it out.
+stays on the Pi until 16 newer ones push it out, or until the Pi reboots or is power-cycled:
+uploads are lost then.

@@ -1,7 +1,7 @@
 [project]
 name = "fpgas-online-mcp"
 dynamic = ["version"]
-description = "Claude Code plugin with a skill for using the boards on fpgas.online"
+description = "Claude Code plugin with a skill, an MCP server and a CLI for using the boards on fpgas.online"
 license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
