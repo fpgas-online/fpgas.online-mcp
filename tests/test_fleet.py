@@ -285,10 +285,7 @@ def test_the_detail_says_how_far_the_boot_got():
     data = switches()
     boot = {"netboot_at": "2026-12-12T10:12:00+00:00", "netboot_file": "kernel8.img", "kernel_sent": True, "words": "-"}
     data[0]["ports"][0]["boot"] = boot
-    assert fleet.switch_ports(data, HOSTNAMES, switch=1, port=1)["detail"]["boot"] == boot | {
-        "netboot_file": W("kernel8.img"),
-        "words": W("-"),
-    }
+    assert fleet.switch_ports(data, HOSTNAMES, switch=1, port=1)["detail"]["boot"] == boot | {"words": W("-")}
 
 
 def test_unregistered_devices_are_marked_and_can_be_listed():

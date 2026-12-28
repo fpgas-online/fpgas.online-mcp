@@ -91,6 +91,7 @@ _ISSUE = re.compile(r"[a-z][a-z.-]{0,30} #\d{1,6}")  # a known issue's name, "po
 _ISSUE_URL = re.compile(r"https://github\.com/fpgas-online/[A-Za-z0-9._-]{1,60}/issues/\d{1,6}")
 _SWITCH_NAME = re.compile(r"sw-[a-z0-9-]{1,60}")
 _SWITCH_MODEL = re.compile(r"[a-z0-9]{1,20}")
+_FILE = re.compile(r"[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._-]{1,64}){0,4}")  # a netboot file, "kernel8.img"
 
 
 def _is(pattern: re.Pattern) -> Callable[[str], bool]:
@@ -153,6 +154,7 @@ FORMS: dict[str, Callable[[str], bool]] = {
     "rx_errors": _is(_DIGITS),
     "tx_errors": _is(_DIGITS),
     "commit": _is(_COMMIT),
+    "netboot_file": _is(_FILE),
     "issue": _is(_ISSUE),
     "url": _is(_ISSUE_URL),  # a known issue's
     "name": _is(_SWITCH_NAME),  # a switch's
