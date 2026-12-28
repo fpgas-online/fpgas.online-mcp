@@ -12,7 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .ssh import wrap_untrusted
+from .untrusted import TIME as _TIME
+from .untrusted import wrap_untrusted
 
 LIMIT = 8192  # the tool output limit
 DEFAULT_LIMIT = 20  # items per list section when the caller gives no limit
@@ -76,7 +77,6 @@ NOT_REGISTERED = "no host with this serial has registered"  # machine.json's 404
 # sends, and anyone can log in to a Pi. A string passes unwrapped only when its key has a form below and the
 # string has that form; one that does not is wrapped, not dropped. A field the site adds later is wrapped
 # until a form is given here. Numbers, booleans and null carry no text and pass; so does "".
-_TIME = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d{1,9})?)?(Z|[+-]\d\d:\d\d)?")
 _DIGITS = re.compile(r"\d{1,12}")
 _NUMBER = re.compile(r"\d{1,12}(\.\d{1,6})?")
 _SERIAL = re.compile(r"[0-9a-f]{8,16}")

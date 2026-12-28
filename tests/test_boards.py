@@ -25,6 +25,7 @@ from fpgas_online_mcp.boards import (
 )
 from fpgas_online_mcp.cli import fmt_status
 from fpgas_online_mcp.sites import BoardPage, SiteError
+from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
 
 def by_id(inv):
@@ -310,8 +311,9 @@ async def test_a_held_board_says_until_when_by_whom_and_why(client, site):  # no
     boards = by_id(await inventory(client, "welland"))
     board = boards["welland:pi-sw1-p2"]
     assert board.condition == "operational" and board.offered is False
-    assert board.to_dict()["held"] == {"board": WILLOW, "until": HOLD["until"], "by": "fo-acorn", "why": "a test"}
-    said = f"{WILLOW} is held for maintenance until 2026-12-13T01:15:00+00:00 by fo-acorn: a test"
+    wrapped = {"board": W(WILLOW), "by": W("fo-acorn"), "why": W("a test")}
+    assert board.to_dict()["held"] == {**wrapped, "until": HOLD["until"]}
+    said = f"{W(WILLOW)} is held for maintenance until 2026-12-13T01:15:00+00:00 by {W('fo-acorn')}: {W('a test')}"
     assert said in not_offered(board) and said in offered_note(board)
     other = boards["welland:pi-sw2-p38"]
     assert other.held is None and "held" not in not_offered(other) and "held" not in offered_note(other)

@@ -19,6 +19,7 @@ from pathlib import Path
 from . import paths
 from .boards import BoardId, ssh_port
 from .sites import SiteError
+from .untrusted import defuse, wrap_untrusted  # noqa: F401  (their old home)
 
 SITE_HOSTS = {"welland": "welland.fpgas.online", "ps1": "ps1.fpgas.online"}
 START_TIMEOUT_S = 30.0
@@ -45,7 +46,6 @@ _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
 _CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]?")
 _ESC = re.compile(r"\x1b[ -/]*[0-~]?")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-_CLOSER = re.compile(r"</\s*board-output", re.IGNORECASE)
 
 
 class PortMismatch(RuntimeError):
@@ -68,17 +68,6 @@ class RunResult:
     truncated: bool
     timed_out: bool
     remote_stopped: bool = False  # timed out and the host's `timeout` ended the command
-
-
-def defuse(text: str) -> str:
-    """Neutralise any '</board-output' in board text."""
-    return _CLOSER.sub("&lt;/board-output", text)
-
-
-def wrap_untrusted(text: str) -> str:
-    """Wrap board text so it cannot close the wrapper (any '</board-output' is defused)."""
-    text = defuse(text)
-    return f'<board-output untrusted="true">{text}</board-output>'
 
 
 def clean_text(text: str) -> str:
