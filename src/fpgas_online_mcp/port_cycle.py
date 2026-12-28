@@ -35,13 +35,13 @@ MAX_ERROR_LEN = 300
 MAX_AGE_S = 60  # the site hands out an older reading, marked as answering, while it makes a new one
 FRESH_TRIES = 4
 FRESH_WAIT_S = 5.0
-# without one of these in the row, the port's state is not known
 # The site's answer for the port. Where the switch service's owed-on finisher runs, the toggle answers once the
 # switch took the off and switches the port on after its off time (fpgas.online-poe snmp_switch/views.py _cycle).
 TOGGLE_ANSWERS = {
     ("off", "on"): "switched off and on",
     ("off", "pending"): "switched off; the site switches it on after its off time",
 }
+# without one of these in the row, the port's state is not known
 NEEDED = ("role", "can_power", "poe_action", "poe_state", "link_up", "admin_enabled", "macs", "machines")
 
 
@@ -273,7 +273,8 @@ async def cycle_port(
             error = str(answer.body.get("error") or "no message")[:MAX_ERROR_LEN]
             return {**result, "message": f"the site answered HTTP {answer.status}: {error}", "steps": steps}
         said = answer.body.get(str(port))
-        done = TOGGLE_ANSWERS.get(tuple(said)) if isinstance(said, list) else None
+        plain = isinstance(said, list) and all(isinstance(s, str) for s in said)
+        done = TOGGLE_ANSWERS.get(tuple(said)) if plain else None
         if done is None:
             said = str(answer.body)[:MAX_ERROR_LEN]
             return {**result, "message": f"the switch did not confirm off, then on: {said}", "steps": steps}

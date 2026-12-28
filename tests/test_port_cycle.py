@@ -374,7 +374,10 @@ async def test_both_answers_of_a_toggle_are_watched_to_the_end(answer, step):
     assert any(s.startswith(step) for s in r["steps"])
 
 
-@pytest.mark.parametrize("answer", [["on", "on"], ["off"], ["off", "pending", "on"], "off", None, ["pending", "on"]])
+@pytest.mark.parametrize(
+    "answer",
+    [["on", "on"], ["off"], ["off", "pending", "on"], "off", None, ["pending", "on"], [["off"], "on"], [{}, "on"]],
+)
 async def test_an_answer_that_is_neither_is_a_failure(answer):
     r = await cycle(Sites((row(), []), answer=ToggleResult(200, {"30": answer}, None)))
     assert r["ok"] is False and "did not confirm off, then on" in r["message"]
