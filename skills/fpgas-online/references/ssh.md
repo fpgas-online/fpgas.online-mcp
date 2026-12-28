@@ -3,7 +3,7 @@
 welland and ps1 hosts accept ssh as user `pi` with a shared password, on a per-host port.
 Every Tiny Tapeout board is plugged into a welland Pi, which takes ssh like the others
 ("Tiny Tapeout boards" below; the board's web API is in tinytapeout.md). The host is a
-Raspberry Pi with the board's USB devices attached; its root is a 451 MB RAM overlay, so
+Raspberry Pi with the board's USB devices attached; its root is a RAM overlay, so
 **everything you write is lost when the host restarts or is power-cycled**. Put files in
 `~/Uploads` while you work and copy results back to your machine.
 
@@ -15,9 +15,10 @@ Pick a host from the offered list first (boards.md) and check it is not in use (
 
 A job that must outlive one `ssh host cmd` goes in a **new named window of the tmux session
 `default`**, never under `nohup` or after `&`: the in-use check lists tmux windows and cannot see
-those. At both sites every interactive login shares `default`, so others see the window. A login
-also removes the numbered sessions nobody is attached to, but never a window: a window stays until
-someone exits its shell or the Pi restarts.
+those. At both sites every interactive login shares `default`, so others see the window. On a
+welland Pi, when a login leaves, its own window is closed if only an idle shell is left in it
+(fpgas.online-setup-pi's `tmux-tidy`); a window you make with `new-window`, as below, is not a
+login's window and stays until someone exits its shell or the Pi restarts.
 The second command makes `default` if it does not exist:
 
 ```sh
