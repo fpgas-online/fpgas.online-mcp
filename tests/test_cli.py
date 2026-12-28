@@ -256,7 +256,7 @@ async def test_switches(stack, capsys):
     code, out, _ = await cli(capsys, "switches", "--problems")
     rows = [line.split()[:2] for line in out.splitlines() if re.match(r"\d+ +\d+ ", line)]
     assert sorted(rows) == [["1", "11"], ["1", "14"], ["2", "2"], ["2", "42"]]
-    assert "2/42: not as it should be" in out  # why a port is not as it should be
+    assert "2/42: <board-output untrusted=\"true\">not as it should be" in out  # why a port is not as it should be
     code, out, _ = await cli(capsys, "switches", "--board", "tinytapeout:tt-ab2a48a7ee008dd9", "--json")
     data = json.loads(out)
     assert data["host"] == "welland:pi-sw2-p11" and [r[:2] for r in data["ports"]] == [[2, 11]]
@@ -272,7 +272,7 @@ async def test_switches_unregistered_and_detail(stack, capsys):
     code, out, err = await cli(capsys, "switches", "--unregistered")
     rows = [line.split()[:3] for line in out.splitlines() if re.match(r"\d+ +\d+ ", line)]
     assert code == 0 and rows == [["1", "1", "unregistered"]] and "warning" not in out
-    assert "unregistered_note: not registered: PoE power drawn" in out and "site_can_switch_power: True" in out
+    assert "unregistered_note: <board-output untrusted=\"true\">not registered: PoE power drawn" in out and "site_can_switch_power: True" in out
     _, out, _ = await cli(capsys, "switches", "--switch", "1", "--port", "2")
     assert "pi-sw1-p2: <board-output" in out and "operational, last lease 2026-" in out
 

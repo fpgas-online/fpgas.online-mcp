@@ -5,7 +5,10 @@ broker op reads the site and calls these. Read-only: a switch port row keeps onl
 PORT_COLUMNS, so the page's action fields (PoE and link switching) never reach an agent.
 """
 
+import ipaddress
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,8 +32,7 @@ DEFAULT_SECTIONS = ("machine", "boards", "network", "switch_port")
 PAGED = {"boards": None, "boot_checks": None, "registrations": "last_confirmed", "events": "ts", "console": "at"}
 # Sections that are text the Pi sent (anyone can log in to a Pi and plant text): each is wrapped once.
 UNTRUSTED = {"boards", "boot_checks", "registrations", "events", "console"}
-UNTRUSTED_MACHINE = ("registered_model", "cameras")  # machine fields the Pi reports about itself
-UNTRUSTED_PORT = ("lldp_name", "lldp_port")  # what the device on a switch port announces
+UNTRUSTED_MACHINE = ("registered_model", "cameras")  # machine fields the Pi reports about itself: wrapped whole
 FALLBACK_UNAVAILABLE = ("boot_checks", "labels", "registrations", "events", "console")
 PORT_COLUMNS = [
     "switch",
@@ -67,6 +69,107 @@ MAX_DETAIL_TEXT = 400  # characters of one text in the detail: an uplink lists e
 SWITCH_KEYS = ("index", "name", "model", "status", "read_at", "known_issues", "empty_ports")
 PAGE_URL = "https://welland.fpgas.online/fleet/{serial}/"
 NOT_REGISTERED = "no host with this serial has registered"  # machine.json's 404 for a serial it does not know
+
+
+# --- what passes unwrapped -------------------------------------------------------------------------
+# Everything else the site publishes reaches an agent wrapped as untrusted (guard): much of it is text a Pi
+# sends, and anyone can log in to a Pi. A string passes unwrapped only when its key has a form below and the
+# string has that form; one that does not is wrapped, not dropped. A field the site adds later is wrapped
+# until a form is given here. Numbers, booleans and null carry no text and pass; so does "".
+_TIME = re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d{1,9})?)?(Z|[+-]\d\d:\d\d)?")
+_DIGITS = re.compile(r"\d{1,12}")
+_NUMBER = re.compile(r"\d{1,12}(\.\d{1,6})?")
+_SERIAL = re.compile(r"[0-9a-f]{8,16}")
+_HOST = re.compile(r"pi-sw\d{1,2}-p\d{1,2}|pi\d{1,3}")  # welland's and ps1's host names
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_MAC = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+_PAGE = re.compile(r"https://(welland|ps1|tinytapeout)\.fpgas\.online/[A-Za-z0-9/_.-]{0,200}")
+_SWITCH_PORT = re.compile(r"sw\d{1,2} p\d{1,2}")  # machine.port, "sw1 p2"
+_SPEED = re.compile(r"\d{1,6}[KMG]?")
+_CLS = re.compile(r"[a-z][a-z0-9 -]{0,60}")  # a page's CSS classes, "mgmt-poe-on"
+_KEY = re.compile(r"[a-z][a-z0-9_]{0,40}")  # a dict whose keys are not all like this is wrapped whole
+
+
+def _is(pattern: re.Pattern) -> Callable[[str], bool]:
+    return lambda s: pattern.fullmatch(s) is not None
+
+
+def _one_of(*words: str) -> Callable[[str], bool]:
+    return lambda s: s in words
+
+
+def _is_ip(s: str) -> bool:
+    try:
+        ipaddress.ip_address(s)
+    except ValueError:
+        return False
+    return True
+
+
+def _host_or_serial(s: str) -> bool:
+    return _HOST.fullmatch(s) is not None or _SERIAL.fullmatch(s) is not None
+
+
+_TIMES = (
+    "generated_at", "as_of", "first_seen", "last_seen", "checked", "changed", "recorded", "last_ack", "expires",
+    "acked_at", "since", "receiving_since", "port_seen_at", "until", "at", "ts", "read_at", "lease_at", "netboot_at",
+)  # fmt: skip
+FORMS: dict[str, Callable[[str], bool]] = {
+    **{k: _is(_TIME) for k in _TIMES},
+    "serial": _is(_SERIAL),
+    "hostname": _is(_HOST),
+    "host": _host_or_serial,
+    "machines": _host_or_serial,  # a switch row's machines, by host name else serial
+    "boot_id": _is(_UUID),
+    "mac": _is(_MAC),
+    "macs": _is(_MAC),
+    "address": _is_ip,
+    "gateway": _is_ip,
+    "server": _is_ip,
+    "page": _is(_PAGE),
+    "board_page": _is(_PAGE),
+    "port": lambda s: _DIGITS.fullmatch(s) is not None or _SWITCH_PORT.fullmatch(s) is not None,
+    "verified_port": _is(_DIGITS),
+    "condition": _one_of("operational", "attention", "missing", "checking"),  # site views/fpgas.py CONDITION_KEYS
+    "check": _one_of("pass", "fail", "error", "missing", "verifying"),
+    "state": _one_of(  # systemd-networkd's operational states
+        "missing", "off", "no-carrier", "dormant", "degraded-carrier", "carrier", "degraded", "enslaved", "routable"
+    ),
+    "administrative_state": _one_of(
+        "pending", "initialized", "configuring", "configured", "unmanaged", "failed", "linger"
+    ),
+    "family": _one_of("ipv4", "ipv6"),
+    "scope": _one_of("global", "link", "host", "site", "nowhere"),
+    "poe_state": _one_of("delivering", "searching", "fault", "disabled"),
+    "speed": _is(_SPEED),
+    "vlan": _is(_DIGITS),
+    "watts": _is(_NUMBER),
+    "rx_errors": _is(_DIGITS),
+    "tx_errors": _is(_DIGITS),
+}
+
+
+_SUFFIX_FORMS: dict[str, Callable[[str], bool]] = {"cls": _is(_CLS), "sort": _is(_NUMBER)}  # badge_cls, hw_sort
+
+
+def guard(value: Any, key: str | None = None, whole: tuple[str, ...] = ()) -> Any:
+    """value as an agent may see it: every string wrapped as untrusted unless its key's form (FORMS) holds.
+
+    Lists take their key's form for each item; a dict is guarded key by key, or wrapped whole (as compact JSON)
+    when one of its keys is not a plain name; a key in `whole` is wrapped whole whatever it holds."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        form = FORMS.get(key or "") or _SUFFIX_FORMS.get((key or "").rpartition("_")[2])
+        return value if value == "" or (form is not None and form(value)) else wrap_untrusted(value)
+    if isinstance(value, list):
+        return [guard(v, key) for v in value]
+    if isinstance(value, dict) and all(isinstance(k, str) and _KEY.fullmatch(k) for k in value):
+        return {
+            k: wrap_untrusted(v if isinstance(v, str) else _compact(v)) if k in whole and v is not None else guard(v, k)
+            for k, v in value.items()
+        }
+    return wrap_untrusted(_compact(value))
 
 
 def _compact(obj) -> str:
@@ -111,12 +214,10 @@ def port_view(row: dict, names: dict[str, str], switch: int | None = None) -> di
         value = row[key]
         if key == "machines":
             value = [names.get(m.get("serial"), m.get("serial")) if isinstance(m, dict) else m for m in value or []]
-        elif key in UNTRUSTED_PORT and value not in (None, ""):
-            value = wrap_untrusted(value if isinstance(value, str) else _compact(value))
         view[key] = value
     if "unregistered" in view:  # the page's mark, "?" or ""
         view["unregistered"] = bool(view["unregistered"])
-    return view
+    return guard(view)
 
 
 def port_detail(row: dict, names: dict[str, str]) -> dict:
@@ -134,7 +235,7 @@ def port_detail(row: dict, names: dict[str, str]) -> dict:
     detail["machines"] = [
         {
             "host": names.get(m.get("serial"), m.get("serial")),
-            "label": wrap_untrusted(str(m["label"])) if m.get("label") else None,  # has the model the Pi reports
+            "label": str(m["label"]) if m.get("label") else None,  # has the model the Pi reports
             "condition": m.get("condition"),
             "lease_at": m.get("lease_at") or None,
             "lease_ago": m.get("lease_ago") or None,
@@ -143,7 +244,7 @@ def port_detail(row: dict, names: dict[str, str]) -> dict:
         for m in row.get("machines") or []
         if isinstance(m, dict)
     ]
-    return detail
+    return guard(detail)
 
 
 def find_port(switches: list[dict], serial: str | None, hostname: str | None) -> tuple[int | None, dict] | None:
@@ -251,25 +352,26 @@ def _newest_first(items: list, key: str | None) -> list:
 def _section(name: str, data: dict, names: dict[str, str], offset: int, limit: int) -> _Section:
     value = data.get(name)
     extra = None
-    if name == "machine" and isinstance(value, dict):
-        value = {
-            k: wrap_untrusted(v if isinstance(v, str) else _compact(v))
-            if k in UNTRUSTED_MACHINE and v is not None
-            else v
-            for k, v in value.items()
-        }
+    if name == "machine":
+        value = guard(value, whole=UNTRUSTED_MACHINE)
     elif name == "network" and value is None and data.get("network_error"):
-        value = {"error": data["network_error"]}
+        value = guard({"error": data["network_error"]})
+    elif name in ("network", "labels"):
+        value = guard(value)
     elif name == "switch_port" and isinstance(value, dict):
         value = port_view(value, names, data.get("switch_index"))
     elif name == "switch_port" and value is None and data.get("switch_port_error"):
-        value = {"error": data["switch_port_error"]}
+        value = guard({"error": data["switch_port_error"]})
+    elif name == "switch_port":
+        value = guard(value)
     elif name == "console":
         if isinstance(value, dict):
-            extra = {k: v for k, v in value.items() if k != "lines"}
+            extra = guard({k: v for k, v in value.items() if k != "lines"})
             value = value.get("lines") or []
         else:
-            value = {k: data[f"console_{k}"] for k in ("error", "not_set_up") if data.get(f"console_{k}")} or None
+            value = (
+                guard({k: data[f"console_{k}"] for k in ("error", "not_set_up") if data.get(f"console_{k}")}) or None
+            )
     if name in PAGED and isinstance(value, list):
         items = _newest_first(value, PAGED[name])
         shown = max(0, min(limit, len(items) - offset))
@@ -295,9 +397,9 @@ def details(
     limit = DEFAULT_LIMIT if limit is None else limit
     serial = data.get("serial")
     page = data.get("page") or PAGE_URL.format(serial=serial)
-    head = {**(head or {}), "serial": serial, "page": page}
+    head = {**(head or {}), **guard({"serial": serial, "page": page})}
     if data.get("generated_at"):
-        head["as_of"] = data["generated_at"]
+        head["as_of"] = guard(data["generated_at"], "as_of")
     unavailable = [s for s in sections if s in (data.get("unavailable") or [])]
     secs = [_section(n, data, names, offset, limit) for n in sections if n not in unavailable]
     for s in secs:

@@ -10,6 +10,10 @@ from fpgas_online_mcp.ops import compact
 
 FIX = Path(__file__).parent / "fixtures"
 UNTRUSTED = '<board-output untrusted="true">'
+
+
+def W(text):  # text as the tools give what they do not check the form of
+    return f"{UNTRUSTED}{text}</board-output>"
 ACTION_KEYS = ("link_action", "poe_action", "can_power", "power_icon", "power_title", "powers", "admin_enabled")
 
 
@@ -118,14 +122,14 @@ def test_console_error_is_shown_without_lines():
     data["console"] = None
     data["console_error"] = "the receiver is down"
     r = fleet.details(data, ["console"], HOSTNAMES)
-    assert r["console"] == {"error": "the receiver is down"}
+    assert r["console"] == {"error": W("the receiver is down")}
 
 
 def test_network_error_replaces_a_missing_network():
     data = machine()
     data["network"] = None
     data["network_error"] = "no network record yet"
-    assert fleet.details(data, ["network"], HOSTNAMES)["network"] == {"error": "no network record yet"}
+    assert fleet.details(data, ["network"], HOSTNAMES)["network"] == {"error": W("no network record yet")}
 
 
 def test_a_huge_section_is_cut_first_and_the_rest_kept():
@@ -166,16 +170,16 @@ def test_fallback_from_the_registry_and_the_switch_row():
 def test_fallback_without_a_switch_row():
     entry = next(m for m in registry() if m["hostname"] == "pi-sw1-p2")
     r = fleet.details(fleet.fallback(entry, None), ["switch_port"], HOSTNAMES)
-    assert r["switch_port"] == {"error": "no switch port lists this Pi now"}
+    assert r["switch_port"] == {"error": W("no switch port lists this Pi now")}
     r = fleet.details(fleet.fallback(entry, None, "cannot read welland's switches"), ["switch_port"], HOSTNAMES)
-    assert r["switch_port"] == {"error": "cannot read welland's switches"}
+    assert r["switch_port"] == {"error": W("cannot read welland's switches")}
 
 
 def test_switch_port_error_from_machine_json():
     data = machine()
     data["switch_port"] = None
     data["switch_port_error"] = "the switches cannot be read"
-    assert fleet.details(data, ["switch_port"], HOSTNAMES)["switch_port"] == {"error": "the switches cannot be read"}
+    assert fleet.details(data, ["switch_port"], HOSTNAMES)["switch_port"] == {"error": W("the switches cannot be read")}
 
 
 def test_display_marks_and_extra_fields_of_the_site():
@@ -187,7 +191,7 @@ def test_display_marks_and_extra_fields_of_the_site():
     r = fleet.details(data, ["machine", "switch_port", "console"], HOSTNAMES)
     assert "net" not in r["switch_port"] and "link" not in r["switch_port"]
     assert "\u2713" not in compact(r) and "\u2191" not in compact(r)
-    assert r["machine"]["condition_reason"] == "its check failed" and r["console"]["count"] == 40
+    assert r["machine"]["condition_reason"] == W("its check failed") and r["console"]["count"] == 40
 
 
 # --- switch_ports ---------------------------------------------------------------------------------
@@ -221,7 +225,7 @@ def test_switch_ports_every_port():
         "tx_errors": "0",
         "net_ok": True,
         "net_title": p2["net_title"],
-        "badge_words": "link up at 1G",
+        "badge_words": W("link up at 1G"),
         "empty": False,
         "unregistered": False,
     }
@@ -249,7 +253,7 @@ def test_one_port_has_the_detail_and_a_list_has_not():
     r = fleet.switch_ports(switches(), HOSTNAMES, switch=1, port=2)
     d = r["detail"]
     assert d["macs"] == ["B8:27:EB:47:9F:D1"] and d["site_can_switch_power"] is True and d["link_enabled"] is True
-    assert d["vlan"].startswith("PVID 2102")
+    assert d["vlan"].startswith(W("PVID 2102")[:-15])
     (m,) = d["machines"]
     assert m["host"] == "pi-sw1-p2" and m["condition"] == "operational" and m["lease_at"]
     no_actions(r)
@@ -265,7 +269,7 @@ def test_the_detail_of_a_crowded_port_keeps_the_answer_whole():
     r = fleet.switch_ports(data, HOSTNAMES, switch=1, port=2)
     assert size(r) <= fleet.LIMIT and "note" not in r and r["switches"][0]["known_issues"][0]["text"]
     assert len(r["detail"]["macs"]) == fleet.MAX_MACS and r["detail"]["macs_total"] == 2000
-    assert r["detail"]["vlan"].endswith("(cut)")
+    assert r["detail"]["vlan"].endswith("(cut)</board-output>")
 
 
 def test_a_label_in_the_detail_is_untrusted():
@@ -279,7 +283,10 @@ def test_the_detail_says_how_far_the_boot_got():
     data = switches()
     boot = {"netboot_at": "2026-12-12T10:12:00+00:00", "netboot_file": "kernel8.img", "kernel_sent": True, "words": "-"}
     data[0]["ports"][0]["boot"] = boot
-    assert fleet.switch_ports(data, HOSTNAMES, switch=1, port=1)["detail"]["boot"] == boot
+    assert fleet.switch_ports(data, HOSTNAMES, switch=1, port=1)["detail"]["boot"] == boot | {
+        "netboot_file": W("kernel8.img"),
+        "words": W("-"),
+    }
 
 
 def test_unregistered_devices_are_marked_and_can_be_listed():
@@ -289,7 +296,7 @@ def test_unregistered_devices_are_marked_and_can_be_listed():
     r = fleet.switch_ports(data, HOSTNAMES, unregistered=True)
     (p,) = rows(r)
     assert (p["switch"], p["port"], p["unregistered"]) == (1, 1, True)
-    assert r["detail"]["unregistered_note"] == title and r["detail"]["machines"] == []
+    assert r["detail"]["unregistered_note"] == W(title) and r["detail"]["machines"] == []
     assert r["detail"]["boot"] is None  # the site has no such record
     assert [s["index"] for s in r["switches"]] == [1]
     none = fleet.switch_ports(switches(), HOSTNAMES, unregistered=True)
@@ -390,7 +397,7 @@ def test_a_huge_label_note_is_cut_not_dropped():
     r = fleet.details(data, ["machine", "labels"], HOSTNAMES)
     assert size(r) <= fleet.LIMIT and "machine" in r
     note = r["labels"]["notes"][0]
-    assert note.startswith("xxx") and note.endswith(MARK) and "labels" in r["cut"]
+    assert note.startswith(UNTRUSTED + "xxx") and note.endswith(MARK + "</board-output>") and "labels" in r["cut"]
 
 
 def bloated_switches(n_issues, text_len):
