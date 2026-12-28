@@ -27,8 +27,8 @@ tmin=$(printf '%s\n' "$t" | awk -v now="$now" 'NF { i=($1 ~ /^[0-9]+$/ && $1 > 0
   cannot "tmux clients (awk failed)"
 # a job left running in a tmux window (a build started in the web terminal) has no sshd parent:
 # a window is busy when its process has a child (a command, a script, a `job &`) or is itself not
-# a shell or the help window's tail. A pane that has ended (kept by remain-on-exit, as the help
-# window is since setup-pi 0.0.post126) runs nothing and gives an empty line. A window counts while
+# a shell or the help window's tail. A pane that has ended (kept by remain-on-exit, as setup-pi's help
+# window was from 0.0.post126 until its PR 39) runs nothing and gives an empty line. A window counts while
 # its session had a key press in the last $win s (#{session_activity}: key presses and attaching
 # move it, output does not), or when tmux gives no such time; otherwise it is listed as idle with
 # the minutes since the last key press
