@@ -15,6 +15,7 @@ import sys
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -24,13 +25,14 @@ from test_sites import FIX, Site
 from tmpdir import TEST_TMP
 
 import fpgas_online_mcp
-from fpgas_online_mcp import client, fleet, guide, inuse, mcp_server, ops, paths, port_cycle
+from fpgas_online_mcp import __version__, client, fleet, guide, inuse, mcp_server, ops, paths, port_cycle
 from fpgas_online_mcp import ssh as ssh_mod
 from fpgas_online_mcp.broker import SOCK_NAME, Broker, serve
 from fpgas_online_mcp.cache import Cache
 from fpgas_online_mcp.claims import ClaimStore
 from fpgas_online_mcp.inuse import Verdict
 from fpgas_online_mcp.power import CycleResult
+from fpgas_online_mcp.protocol import BrokerError, decode, encode
 from fpgas_online_mcp.sites import SiteClient, SiteError
 from fpgas_online_mcp.ssh import SshManager
 from fpgas_online_mcp.untrusted import wrap_untrusted as W
@@ -1576,3 +1578,82 @@ async def test_the_idle_time_starts_again_at_each_call(stack):
         await fe.call("claims")
     assert fe._idle == [first] and len(stack.broker.conns) == 1  # the same connection, never closed
     await fe.close()
+
+
+# --- issue 63 part 2: what a session sees when the broker closed its idle connection ------------------------------
+
+
+# BrokerClient.call as published up to this change (fpgas-online-mcp 0.0.300, merge 9406fbd), verbatim but for its
+# name: every front end before this change calls the broker with it.
+async def published_call(self, op: str, **args: Any) -> Any:
+    async with self._lock:
+        if self._broken:
+            raise BrokerError("disconnected", "the connection to the broker was dropped")
+        req_id = next(self._ids)
+        req = {
+            "id": req_id,
+            "op": op,
+            "args": args,
+            "version": __version__,
+            "holder": self.holder,
+        }
+        try:
+            self._writer.write(encode(req))
+            await self._writer.drain()
+            while True:
+                line = await self._reader.readline()
+                if not line:
+                    raise BrokerError("disconnected", "the broker closed the connection")
+                resp = decode(line)
+                if resp.get("id") in (req_id, None):
+                    break  # skip replies to earlier abandoned requests
+        except BaseException:
+            # Cancelled or failed mid-call: replies could now pair with the wrong request.
+            self._broken = True
+            self._writer.close()
+            raise
+    if resp.get("ok"):
+        return resp.get("result")
+    err = resp.get("error") or {}
+    raise BrokerError(err.get("code", "internal"), err.get("message", ""))
+
+
+async def _close_idle_connections(stack, *sessions):
+    """Each session makes a call; once their connections are idle past the broker's limit, the broker stops (as on a
+    replacement) and closes them."""
+    stack.broker.idle_conn_s = 0.1
+    for s in sessions:
+        assert not (await s.call_tool("list_boards", {"site": "ps1"})).is_error
+    await asyncio.sleep(0.3)
+    stopper = await client.connect("stopper:1@h", spawn=False)
+    assert await stopper.call("shutdown_if_idle") == {"stopping": True}
+    await stopper.close()
+    await asyncio.sleep(0.3)
+
+
+async def test_a_session_from_before_this_change_sees_only_error_executing_tool(stack, monkeypatch):
+    """What an older front end shows the agent when the broker closed its idle connection: the MCP library's bare
+    "Error executing tool ...", for any tool, read-only or not (its retry is only for a "disconnected" answer). It does
+    not say the connection was lost, nor that the call was not run."""
+    monkeypatch.setattr(client.BrokerClient, "call", published_call)
+    async with stack.session("a:1@h") as a, stack.session("b:1@h") as b:
+        await _close_idle_connections(stack, a, b)
+        for s, tool, args in (
+            (a, "power_cycle", {"board": WELLAND, "claim_id": "c-x"}),
+            (b, "list_boards", {"site": "ps1"}),
+        ):
+            result = await s.call_tool(tool, args)
+            assert result.is_error and text_of(result) == f"Error executing tool {tool}", text_of(result)
+    assert stack.power.calls == []
+
+
+async def test_a_session_whose_idle_connection_the_broker_closed_is_told_the_connection_was_lost(stack):
+    """From this change a lost connection is "disconnected": the agent gets the lost-connection text once and the
+    call was not run (the broker closes only connections with nothing in flight and runs nothing once stopping)."""
+    async with stack.session() as s:
+        await _close_idle_connections(stack, s)
+        result = await s.call_tool("power_cycle", {"board": WELLAND, "claim_id": "c-x"})
+        assert text_of(result) == (
+            "Error: lost the connection to the local fpgas-online broker; retry the call (it restarts on demand)."
+        )
+    assert stack.power.calls == []

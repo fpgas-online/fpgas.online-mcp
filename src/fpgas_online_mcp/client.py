@@ -66,10 +66,12 @@ class BrokerClient:
                     resp = decode(line)
                     if resp.get("id") in (req_id, None):
                         break  # skip replies to earlier abandoned requests
-            except BaseException:
+            except BaseException as e:
                 # Cancelled or failed mid-call: replies could now pair with the wrong request.
                 self._broken = True
                 self._writer.close()
+                if isinstance(e, OSError):  # the broker had closed the connection (ConnectionResetError on the write)
+                    raise BrokerError("disconnected", f"the connection to the broker was lost ({e})") from e
                 raise
         if resp.get("ok"):
             return resp.get("result")
@@ -283,11 +285,21 @@ async def connect(holder: str, spawn: bool = True) -> BrokerClient:
     except PathTooLong as e:
         raise BrokerError("path_too_long", str(e)) from e
     client = await _open(holder)
+    if client is not None:
+        try:
+            await _identify(client)
+        except BrokerError as e:
+            if e.code != "disconnected" or not spawn:
+                raise
+            # A broker that accepted a stop answers nothing more (broker.Broker.stopping) and exits within its
+            # STOP_DEADLINE_S: wait for it to go, then find or start the next one.
+            await client.close()
+            await _wait_gone()
+            client = None
     if client is None:
         if not spawn:
             raise BrokerError("not_running", "the broker is not running")
-        client = await _start(holder)
-    await _identify(client)
+        client = await _identify(await _start(holder))
     if not spawn:
         return client  # without spawn a client never shuts a broker down (the CLI inspects/stops it)
     if version_tuple(__version__) > version_tuple(client.broker_version):

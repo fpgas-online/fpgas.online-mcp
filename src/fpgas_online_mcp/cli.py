@@ -382,6 +382,27 @@ async def _broker_op(args: argparse.Namespace) -> tuple[Any, Any]:
     raise AssertionError(args.cmd)
 
 
+async def _connections_text(c: BrokerClient, version: str) -> str:
+    """The broker's connections as it knows them (holders as their clients gave them, wrapped as untrusted): those
+    that keep it from being replaced, and those that do not."""
+    try:
+        res = await c.call("connections")
+    except BrokerError as e:
+        if e.code != "unknown_op":
+            raise
+        return f"\nconnections: this broker (version {version}) does not list them"
+    rows = res["connections"]
+    lines = [
+        f"\nconnections: {len(rows)} (one with no call for {res['idle_after_s']:.0f} s does not keep the broker from "
+        "being replaced)"
+    ]
+    for r in rows:
+        who = clean_text(f"{r['holder'] or 'no holder given'} (version {r['version'] or 'not given'})")
+        state = "this CLI" if r["this"] else ("keeps it busy" if r["keeps_busy"] else "idle")
+        lines.append(f"  {who}: {state}")
+    return "\n".join(lines)
+
+
 async def _broker_cmd(args: argparse.Namespace) -> tuple[Any, str | None, int]:
     """(result, text, exit code) for `broker status|stop`, which never start a broker."""
     try:
@@ -409,6 +430,7 @@ async def _broker_cmd(args: argparse.Namespace) -> tuple[Any, str | None, int]:
                 )
             elif info["version"] != __version__:
                 text += f"\nthis CLI is version {__version__}: it uses the running (newer) broker"
+            text += await _connections_text(c, info["version"])
             return info, text, 0
         try:
             result = await c.call("shutdown_if_idle")
@@ -416,7 +438,7 @@ async def _broker_cmd(args: argparse.Namespace) -> tuple[Any, str | None, int]:
             if e.code != "busy":
                 raise
             claims = (await c.call("claims"))["claims"]
-            text = f"not stopped: the broker is busy ({e.message})"
+            text = f"not stopped: the broker is busy ({clean_text(e.message)})"
             if claims:
                 held = sorted({c["holder"] for c in claims})
                 text += f"; claim holders: {', '.join(held)}\n" + fmt_claims({"claims": claims})

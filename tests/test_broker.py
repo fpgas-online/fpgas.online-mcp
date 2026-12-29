@@ -19,6 +19,7 @@ from tmpdir import TEST_TMP
 from fpgas_online_mcp import __version__, client, paths
 from fpgas_online_mcp.broker import SOCK_NAME, Broker, Conn, serve
 from fpgas_online_mcp.client import BrokerError
+from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
 REPO_TMP = TEST_TMP
 
@@ -676,3 +677,312 @@ async def test_a_lock_held_too_long_fails_loud_instead_of_stopping_every_client(
 
 def test_the_lock_limit_covers_the_longest_hold():
     assert client.LOCK_TIMEOUT_S > client.STOP_TIMEOUT_S + client.START_TIMEOUT_S
+
+
+# --- issue 63 part 2: the broker's idle rule ignores connections idle for idle_conn_s --------------------------------
+
+
+async def _old_broker_with(env, claims=lambda: 0, idle_conn_s=0.2):
+    sock = paths.runtime_dir() / SOCK_NAME
+    broker = Broker(active_claims=claims, idle_conn_s=idle_conn_s)
+    broker.version = "0.0.1"
+    task = asyncio.create_task(serve(sock, broker))
+    await _wait_for_sock(sock)
+    return broker, task
+
+
+async def test_a_connection_idle_past_the_limit_no_longer_keeps_an_older_broker(env):
+    """An old front end keeps its connection open; once it made no call for idle_conn_s a newer client replaces the
+    broker, and that connection is closed."""
+    broker, old = await _old_broker_with(env)
+    other = await client.connect("old:1@h", spawn=False)
+    await asyncio.sleep(0.4)  # connected long ago: what counts is its last call
+    await other.call("ping")
+    probe = await client.connect("probe:1@h", spawn=False)
+    with pytest.raises(BrokerError) as e:
+        await probe.call("shutdown_if_idle")
+    assert e.value.code == "busy" and W("old:1@h") in e.value.message and f"(version {__version__})" in e.value.message
+    assert "in the last 0 s" in e.value.message, e.value.message
+    await probe.close()
+    await asyncio.sleep(0.4)
+    c = await client.connect("new:1@h")
+    assert c.broker_version == __version__
+    await asyncio.wait_for(old, timeout=5)
+    with pytest.raises(BrokerError) as e:
+        await other.call("ping")
+    assert e.value.code == "disconnected"
+    await other.close()
+    await c.close()
+
+
+async def test_a_session_keeping_an_idle_connection_across_a_replacement_loses_one_call_and_nothing_runs(env):
+    """A front end that keeps its pooled connection (as every one before 0.0.299 does; here this version's, with its
+    idle close off), its broker replaced while the connection is idle: a read-only call is retried and works; any other
+    fails once with the lost-connection text and is not run; the next call works, on the new broker. (What a front end
+    from before this change shows instead: test_mcp, test_a_session_from_before_this_change_sees_only_...)"""
+    from fpgas_online_mcp import mcp_server
+
+    broker, old = await _old_broker_with(env)
+    ran = []
+
+    async def record(args, conn):
+        ran.append(args)
+        return {"done": True}
+
+    broker.register("power_cycle", record)
+    no_spawn = lambda h: client.connect(h, spawn=False)  # noqa: E731 - so neither replaces the old broker itself
+    old_fe = mcp_server.Frontend("oldfe:1@h", connect=no_spawn, idle_close_s=10**6)  # never closes it
+    reader_fe = mcp_server.Frontend("oldfe:2@h", connect=no_spawn, idle_close_s=10**6)
+    assert (await old_fe.call("ping"))["version"] == "0.0.1"
+    assert (await reader_fe.call("ping"))["version"] == "0.0.1"
+    old_fe._connect = reader_fe._connect = client.connect  # from now on they start or find a broker, as sessions do
+    await asyncio.sleep(0.4)
+    c = await client.connect("new:1@h")
+    assert c.broker_version == __version__
+    await asyncio.wait_for(old, timeout=5)
+    with pytest.raises(BrokerError) as e:
+        await old_fe.call("power_cycle", board="welland:pi-sw1-p2", claim_id="x")
+    text = mcp_server._error_text(e.value, "power_cycle")
+    assert text == (
+        "Error: lost the connection to the local fpgas-online broker; retry the call (it restarts on demand)."
+    )
+    assert ran == []  # not run: the old broker never read it, the new one never got it
+    assert (await old_fe.call("ping"))["version"] == __version__  # the next call works, on the new broker
+    assert (await reader_fe.call("claims"))["claims"] == []  # read-only: retried at once, no error at all
+    await old_fe.close()
+    await reader_fe.close()
+    await c.close()
+
+
+async def test_a_request_that_arrives_once_the_broker_is_stopping_is_never_run(env, monkeypatch):
+    broker, old = await _old_broker_with(env)
+    ran = []
+
+    async def record(args, conn):
+        ran.append(args)
+        return {}
+
+    broker.register("record", record)
+    idle = await client.connect("idle:1@h", spawn=False)
+    await idle.call("ping")
+    await asyncio.sleep(0.4)  # idle past the limit
+    late = []
+    real = broker._handlers["shutdown_if_idle"]
+
+    async def shutdown(args, conn):
+        result = await real(args, conn)  # accepted: the broker is stopping
+        late.append(asyncio.create_task(idle.call("record")))  # the idle client sends a request now
+        await asyncio.wait({late[0]}, timeout=5)  # answered (run) or its connection closed (not run)
+        return result
+
+    broker.register("shutdown_if_idle", shutdown)
+    stopper = await client.connect("stopper:1@h", spawn=False)
+    assert (await stopper.call("shutdown_if_idle")) == {"stopping": True}
+    await asyncio.wait_for(old, timeout=5)
+    with pytest.raises(BrokerError) as e:
+        await late[0]
+    assert e.value.code == "disconnected" and ran == []
+    await idle.close()
+    await stopper.close()
+
+
+async def test_a_long_call_in_flight_keeps_the_broker_past_the_idle_time_and_is_never_cut(env):
+    broker, old = await _old_broker_with(env)
+    release = asyncio.Event()
+
+    async def slow(args, conn):
+        await release.wait()
+        return {"finished": True}
+
+    broker.register("slow", slow)
+    a = await client.connect("long:1@h", spawn=False)
+    call = asyncio.create_task(a.call("slow"))
+    await asyncio.sleep(0.6)  # three idle times with the call in flight
+    b = await client.connect("stopper:1@h", spawn=False)
+    with pytest.raises(BrokerError) as e:
+        await b.call("shutdown_if_idle")
+    assert e.value.code == "busy" and "a call running for " + W("long:1@h") in e.value.message, e.value.message
+    rows = {r["holder"]: r["keeps_busy"] for r in (await b.call("connections"))["connections"]}
+    assert rows[W("long:1@h")] is True  # its call is older than the idle time but still running
+    c = await client.connect("new:1@h")  # a newer client keeps the old broker too
+    assert c.broker_version == "0.0.1" and not call.done()
+    await c.close()
+    release.set()
+    assert (await call) == {"finished": True}
+    await asyncio.sleep(0.4)
+    assert (await b.call("shutdown_if_idle")) == {"stopping": True}
+    await asyncio.wait_for(old, timeout=5)
+    await a.close()
+    await b.close()
+
+
+async def test_a_live_claim_blocks_the_replacement_with_every_connection_idle_past_the_limit(env):
+    from fpgas_online_mcp.claims import ClaimStore
+
+    store = ClaimStore(paths.state_dir())
+    claim = await store.claim("welland:pi-sw1-p2", 30, "x", "a:1@h")
+    before = {f.name: f.read_bytes() for f in sorted((paths.state_dir() / "claims").glob("*.json"))}
+    as_read = store.get(claim.claim_id)
+    broker, old = await _old_broker_with(env, claims=store.active_count)
+    idle = await client.connect("a:1@h", spawn=False)
+    await idle.call("ping")
+    await asyncio.sleep(0.4)
+    c = await client.connect("new:1@h")
+    assert c.broker_version == "0.0.1" and not old.done()
+    with pytest.raises(BrokerError) as e:
+        await c.call("shutdown_if_idle")
+    assert e.value.message == "the broker has active claims"
+    after = {f.name: f.read_bytes() for f in sorted((paths.state_dir() / "claims").glob("*.json"))}
+    assert after == before and store.get(claim.claim_id) == as_read
+    assert (await idle.call("ping"))["version"] == "0.0.1"  # its connection was not closed
+    await idle.close()
+    await c.close()
+    broker.stop()
+    await old
+
+
+async def test_connections_lists_holders_and_versions_wrapped_and_nothing_else(env):
+    broker, old = await _old_broker_with(env)
+    a = await client.connect("a:1@h", spawn=False)
+    await a.call("ping")
+    await asyncio.sleep(0.4)
+    b = await client.connect("b:1@h", spawn=False)
+    res = await b.call("connections")
+    assert res == {
+        "idle_after_s": 0.2,
+        "connections": [
+            {"holder": W("b:1@h"), "version": __version__, "keeps_busy": True, "this": True},
+            {"holder": W("a:1@h"), "version": __version__, "keeps_busy": False, "this": False},
+        ],
+    }
+    await a.close()
+    await b.close()
+    broker.stop()
+    await old
+
+
+async def test_a_version_not_of_a_versions_form_is_wrapped():
+    from fpgas_online_mcp.broker import Conn
+
+    broker = Broker()
+    conn = Conn()
+    broker.conns.add(conn)
+    await broker.dispatch({"id": 1, "op": "ping", "holder": "h", "version": "1.0 <x>"}, conn)
+    res = await broker.dispatch({"id": 2, "op": "connections"}, conn)
+    assert res["result"]["connections"][0]["version"] == W("1.0 <x>")
+
+
+async def test_an_accepted_shutdown_stops_the_broker_even_if_the_asker_hung_up_before_its_answer(env):
+    broker, old = await _old_broker_with(env)
+    reader, writer = await asyncio.open_unix_connection(str(paths.runtime_dir() / SOCK_NAME))
+    writer.write(b'{"id": 1, "op": "shutdown_if_idle", "args": {}}\n')
+    await writer.drain()
+    writer.close()  # gone before the answer
+    await asyncio.wait_for(old, timeout=5)  # the broker stopped: it does not linger, dropping every request
+
+
+async def test_a_request_answered_unknown_op_counts_as_a_call(env):
+    """A newer client calling an op the older broker lacks is still using it: it keeps the broker busy."""
+    broker, old = await _old_broker_with(env)
+    other = await client.connect("newer:1@h", spawn=False)
+    await asyncio.sleep(0.4)  # idle past the limit since it connected
+    with pytest.raises(BrokerError) as e:
+        await other.call("no_such_op")
+    assert e.value.code == "unknown_op"
+    probe = await client.connect("probe:1@h", spawn=False)
+    with pytest.raises(BrokerError) as e:
+        await probe.call("shutdown_if_idle")
+    assert e.value.code == "busy" and W("newer:1@h") in e.value.message
+    await probe.close()
+    await other.close()
+    broker.stop()
+    await old
+
+
+# --- a broker that accepted a stop is gone by STOP_DEADLINE_S, whatever else happens --------------------------------
+
+_STUCK = """
+import asyncio, sys
+from fpgas_online_mcp import broker as b, paths
+
+br = b.Broker()
+br.version = "0.0.1"
+mode = sys.argv[1]
+if mode == "stop raises":
+    def stop():
+        raise RuntimeError("stop() made to raise")
+    br.stop = stop
+elif mode == "answer blocks":  # an answer far larger than the socket buffer, to a stopper that never reads it
+    real = br._handlers["shutdown_if_idle"]
+    async def shutdown(args, conn):
+        return {**(await real(args, conn)), "pad": "x" * (64 << 20)}
+    br.register("shutdown_if_idle", shutdown)
+print("serving", flush=True)
+asyncio.run(b.serve(paths.runtime_dir() / b.SOCK_NAME, br))
+"""
+
+
+def _stuck_broker(env, mode):
+    script = env / "stuck_broker.py"
+    script.write_text(_STUCK)
+    proc = subprocess.Popen([sys.executable, str(script), mode], stdout=subprocess.PIPE, text=True)
+    assert proc.stdout.readline().strip() == "serving"
+    return proc
+
+
+def test_the_stop_deadline_is_below_the_replacing_clients_wait():
+    from fpgas_online_mcp import broker as b
+
+    assert b.STOP_DEADLINE_S + 1 < client.STOP_TIMEOUT_S
+
+
+async def test_a_stop_whose_stop_call_raises_still_ends_the_process_by_the_deadline(env):
+    """The replacing client is answered, then the broker's stop() raises: the deadline removes the socket and ends
+    the process, and the replacing client starts its own broker and gets its answer."""
+    from fpgas_online_mcp import broker as b
+
+    proc = _stuck_broker(env, "stop raises")
+    sock = paths.runtime_dir() / SOCK_NAME
+    await _wait_for_sock(sock)
+    try:
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        c = await asyncio.wait_for(client.connect("new:1@h"), timeout=client.STOP_TIMEOUT_S + client.START_TIMEOUT_S)
+        assert proc.wait(timeout=1) == b.EXIT_STUCK
+        assert loop.time() - t0 < client.STOP_TIMEOUT_S + 3  # the deadline, then a fresh start
+        info = await c.call("ping")
+        assert info["version"] == __version__ and info["pid"] != proc.pid
+        await c.close()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+async def test_a_stop_whose_answer_never_leaves_still_ends_the_process_by_the_deadline(env):
+    """The stopper stays connected and never reads; the answer's send blocks. A client arriving meanwhile is not
+    answered (the broker runs nothing once stopping): it waits for the process to go and starts the next broker."""
+    from fpgas_online_mcp import broker as b
+
+    proc = _stuck_broker(env, "answer blocks")
+    sock = paths.runtime_dir() / SOCK_NAME
+    await _wait_for_sock(sock)
+    reader, writer = await asyncio.open_unix_connection(str(sock))
+    try:
+        writer.write(b'{"id": 1, "op": "shutdown_if_idle", "args": {}}\n')
+        await writer.drain()  # and never read the answer
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await asyncio.sleep(0.5)
+        assert proc.poll() is None  # stuck in the send
+        c = await asyncio.wait_for(client.connect("next:1@h"), timeout=client.STOP_TIMEOUT_S + client.START_TIMEOUT_S)
+        assert proc.wait(timeout=1) == b.EXIT_STUCK
+        assert loop.time() - t0 < b.STOP_DEADLINE_S + 2
+        info = await c.call("ping")
+        assert info["version"] == __version__ and info["pid"] != proc.pid
+        await c.close()
+    finally:
+        writer.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
