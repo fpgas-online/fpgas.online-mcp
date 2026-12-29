@@ -897,3 +897,92 @@ async def test_a_request_answered_unknown_op_counts_as_a_call(env):
     await other.close()
     broker.stop()
     await old
+
+
+# --- a broker that accepted a stop is gone by STOP_DEADLINE_S, whatever else happens --------------------------------
+
+_STUCK = """
+import asyncio, sys
+from fpgas_online_mcp import broker as b, paths
+
+br = b.Broker()
+br.version = "0.0.1"
+mode = sys.argv[1]
+if mode == "stop raises":
+    def stop():
+        raise RuntimeError("stop() made to raise")
+    br.stop = stop
+elif mode == "answer blocks":  # an answer far larger than the socket buffer, to a stopper that never reads it
+    real = br._handlers["shutdown_if_idle"]
+    async def shutdown(args, conn):
+        return {**(await real(args, conn)), "pad": "x" * (64 << 20)}
+    br.register("shutdown_if_idle", shutdown)
+print("serving", flush=True)
+asyncio.run(b.serve(paths.runtime_dir() / b.SOCK_NAME, br))
+"""
+
+
+def _stuck_broker(env, mode):
+    script = env / "stuck_broker.py"
+    script.write_text(_STUCK)
+    proc = subprocess.Popen([sys.executable, str(script), mode], stdout=subprocess.PIPE, text=True)
+    assert proc.stdout.readline().strip() == "serving"
+    return proc
+
+
+def test_the_stop_deadline_is_below_the_replacing_clients_wait():
+    from fpgas_online_mcp import broker as b
+
+    assert b.STOP_DEADLINE_S + 1 < client.STOP_TIMEOUT_S
+
+
+async def test_a_stop_whose_stop_call_raises_still_ends_the_process_by_the_deadline(env):
+    """The replacing client is answered, then the broker's stop() raises: the deadline removes the socket and ends
+    the process, and the replacing client starts its own broker and gets its answer."""
+    from fpgas_online_mcp import broker as b
+
+    proc = _stuck_broker(env, "stop raises")
+    sock = paths.runtime_dir() / SOCK_NAME
+    await _wait_for_sock(sock)
+    try:
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        c = await asyncio.wait_for(client.connect("new:1@h"), timeout=client.STOP_TIMEOUT_S + client.START_TIMEOUT_S)
+        assert proc.wait(timeout=1) == b.EXIT_STUCK
+        assert loop.time() - t0 < client.STOP_TIMEOUT_S + 3  # the deadline, then a fresh start
+        info = await c.call("ping")
+        assert info["version"] == __version__ and info["pid"] != proc.pid
+        await c.close()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+async def test_a_stop_whose_answer_never_leaves_still_ends_the_process_by_the_deadline(env):
+    """The stopper stays connected and never reads; the answer's send blocks. A client arriving meanwhile is not
+    answered (the broker runs nothing once stopping): it waits for the process to go and starts the next broker."""
+    from fpgas_online_mcp import broker as b
+
+    proc = _stuck_broker(env, "answer blocks")
+    sock = paths.runtime_dir() / SOCK_NAME
+    await _wait_for_sock(sock)
+    reader, writer = await asyncio.open_unix_connection(str(sock))
+    try:
+        writer.write(b'{"id": 1, "op": "shutdown_if_idle", "args": {}}\n')
+        await writer.drain()  # and never read the answer
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await asyncio.sleep(0.5)
+        assert proc.poll() is None  # stuck in the send
+        c = await asyncio.wait_for(client.connect("next:1@h"), timeout=client.STOP_TIMEOUT_S + client.START_TIMEOUT_S)
+        assert proc.wait(timeout=1) == b.EXIT_STUCK
+        assert loop.time() - t0 < b.STOP_DEADLINE_S + 2
+        info = await c.call("ping")
+        assert info["version"] == __version__ and info["pid"] != proc.pid
+        await c.close()
+    finally:
+        writer.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

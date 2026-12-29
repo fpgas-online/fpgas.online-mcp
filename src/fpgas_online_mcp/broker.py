@@ -8,6 +8,7 @@ import re
 import signal
 import socket
 import struct
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -25,6 +26,13 @@ SOCK_NAME = "broker.sock"
 # themselves at the same age (mcp_server.IDLE_CLOSE_S); older ones keep it open, and a replacement closes it.
 IDLE_CONN_S = 60.0
 _VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]{0,39}")
+# Once shutdown_if_idle is accepted the broker runs nothing more, so it must also be gone soon, whatever else happens
+# (its answer's send blocks, stop() raises, its loop hangs): otherwise every session's tools are down until it exits.
+# A timer thread, armed at the acceptance and independent of the event loop, removes the socket and ends the process
+# at STOP_DEADLINE_S. The replacing client waits up to client.STOP_TIMEOUT_S (5 s) for the socket to go before it
+# starts its own broker, so the deadline is below it with 2 s to spare; a normal stop takes milliseconds.
+STOP_DEADLINE_S = 3.0
+EXIT_STUCK = 70  # the exit status of a stop that missed its deadline (EX_SOFTWARE)
 log = logging.getLogger("fpgas_online_mcp.broker")
 
 
@@ -55,10 +63,14 @@ class Broker:
         clock: Callable[[], float] = time.monotonic,
         active_claims: Callable[[], int] = lambda: 0,
         idle_conn_s: float = IDLE_CONN_S,
+        stop_deadline_s: float = STOP_DEADLINE_S,
     ) -> None:
         self.clock = clock
         self.active_claims = active_claims
         self.idle_conn_s = idle_conn_s
+        self.stop_deadline_s = stop_deadline_s
+        self.sock: tuple[Path, tuple[int, int]] | None = None  # set by serve: the socket and its (dev, inode)
+        self._deadline: threading.Timer | None = None
         self.version = __version__
         self.protocol = PROTOCOL
         self.conns: set[Conn] = set()  # connected clients
@@ -143,7 +155,26 @@ class Broker:
             raise BrokerError("busy", "the broker is handling other requests")
         self._stop_after_response = True
         self._stopper = conn
+        if self.sock is not None:  # serving (serve sets it): a Broker driven without a socket has no process to end
+            self._deadline = threading.Timer(self.stop_deadline_s, self._exit_stuck)
+            self._deadline.daemon = True
+            self._deadline.start()
         return {"stopping": True}
+
+    def _exit_stuck(self) -> None:
+        """The stop missed its deadline: remove our socket (so the next client starts a broker) and end the process."""
+        try:
+            log.error("the stop did not finish within %.0fs; exiting now", self.stop_deadline_s)
+            for handler in logging.getLogger().handlers:
+                handler.flush()
+            if self.sock is not None:
+                path, ours = self.sock
+                with contextlib.suppress(OSError):
+                    now = path.stat()
+                    if (now.st_dev, now.st_ino) == ours:
+                        path.unlink()
+        finally:
+            os._exit(EXIT_STUCK)
 
     async def _connections(self, args: dict, conn: Conn) -> dict:
         """Every connection as the broker knows it: the holder and version its client gave, and whether it keeps the
@@ -270,6 +301,7 @@ async def serve(sock_path: Path, broker: Broker, idle_exit_s: float = 1800) -> N
     sock_path.chmod(0o600)
     st = sock_path.stat()
     ours = (st.st_dev, st.st_ino)
+    broker.sock = (sock_path, ours)
     idle_since = broker.clock()
     poll = min(idle_exit_s / 4, 1.0)
     try:
@@ -290,7 +322,11 @@ async def serve(sock_path: Path, broker: Broker, idle_exit_s: float = 1800) -> N
             now = sock_path.stat()
             if (now.st_dev, now.st_ino) == ours:
                 sock_path.unlink()
-        await server.wait_closed()
+        try:
+            await server.wait_closed()
+        finally:  # stopped in time, or this task cancelled (a broker in a test process must not end it later)
+            if broker._deadline is not None:
+                broker._deadline.cancel()
 
 
 def main() -> None:
