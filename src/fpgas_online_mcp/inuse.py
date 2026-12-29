@@ -298,6 +298,8 @@ async def _check_tt(board: Board, sites, claim: Claim | None, clock, sleep, now)
     first_ok: float | None = None
     waiting = 0
     for _ in range(TT_MAX_READS):
+        # live=True, never the tools' own 10 s cache: idle needs two reads at least TT_MIN_GAP_S apart, and two
+        # answers from one cached copy would pass as two reads that say nothing new.
         status, entry = await sites.tt_status(board.name, live=True)
         if (why := _usable_status(status, entry)) is not None:
             return _verdict("unknown", [*claim_notes, why])
@@ -350,6 +352,8 @@ async def _check_tt_clients(board: Board, sites, clock, sleep) -> Verdict:
     board or holds a visitor back, who is not in `clients` yet; its other states say nothing about use."""
     first_ok: float | None = None
     for _ in range(TT_MAX_READS):
+        # live=True, never the tools' own 10 s cache: idle needs two reads at least TT_MIN_GAP_S apart, and two
+        # answers from one cached copy would pass as two reads that say nothing new.
         status, entry = await sites.tt_status(board.name, live=True)
         if (why := _usable_status(status, entry)) is not None:
             return _verdict("unknown", [why])

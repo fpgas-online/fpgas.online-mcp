@@ -161,12 +161,30 @@ def tt_host_of(page: BoardPage) -> BoardId | None:
     return None if sp is None else BoardId(TT_HOST_SITE, f"pi-sw{sp[0]}-p{sp[1]}")
 
 
+# A type the tools do not know, as a Board's type shows it (wrap_untrusted: an inner closer is defused, so the first
+# closer ends it).
+_WRAPPED_TYPE = re.compile(r'<board-output untrusted="true">.*?</board-output>', re.DOTALL)
+
+
+def is_tt_type(value) -> bool:
+    """A registry board type that is a Tiny Tapeout board's: the site's titles for one start "TT" ("TT FPGA",
+    "TT chip", "TT board", ...). The one test, for a registry entry's type and for each part of a Board's type."""
+    return str(value or "").strip().startswith("TT")
+
+
+def has_tt_board(board: "Board") -> bool:
+    """A welland Pi that the registry's own types say carries a Tiny Tapeout board. A type the tools do not know
+    (wrapped) is left out: the advice given when a Pi is refused ("reached through its Tiny Tapeout board") follows
+    this, so an agent is never pointed at a board the Pi does not have."""
+    known = _WRAPPED_TYPE.sub(",", board.type or "")
+    return board.site == "welland" and any(is_tt_type(t) for t in known.split(","))
+
+
 def carries_tt(board: "Board") -> bool:
-    """A welland Pi whose registry boards may include a Tiny Tapeout one (type "TT ..."). A type the site has
-    that the tools do not know comes wrapped, and counts: it may be a Tiny Tapeout board's, and the in-use check
-    then reads the registry's own types (tt_serials_on), which a Pi without one passes as before."""
-    types = [t.strip() for t in (board.type or "").split(",")]
-    return board.site == "welland" and any(t.startswith(("TT", "<board-output")) for t in types)
+    """A welland Pi whose registry boards may include a Tiny Tapeout one: has_tt_board, or a type the tools do not
+    know (wrapped), which may be a Tiny Tapeout board's. The in-use check uses this cautious reading and then reads
+    the registry's own types (tt_serials_on), which a Pi without one passes as before."""
+    return has_tt_board(board) or (board.site == "welland" and _WRAPPED_TYPE.search(board.type or "") is not None)
 
 
 def host_changed(board: BoardId, live: BoardId, held: str | None) -> str:
@@ -337,11 +355,7 @@ async def tt_serials_on(sites: SiteClient, name: str) -> list[str | None]:
     Pi `name`; [] when it carries none. An id is None when the Pi did not report one."""
     machines, _ = await sites.welland_registry(live=True)
     entry = _chosen(machines).get(name) or {}
-    return [
-        b.get("id")
-        for b in entry.get("boards") or []
-        if isinstance(b, dict) and str(b.get("type") or "").startswith("TT")
-    ]
+    return [b.get("id") for b in entry.get("boards") or [] if isinstance(b, dict) and is_tt_type(b.get("type"))]
 
 
 async def tt_board_with_serial(sites: SiteClient, serials: list[str | None], live: bool = False) -> Board | None:
@@ -426,7 +440,7 @@ def not_offered(board: Board) -> str:
     why = _why_not_unoffered(board)
     if why is None:
         text = head + "if the user wants it anyway and it is up, pass allow_unoffered"
-        if carries_tt(board):
+        if has_tt_board(board):
             text += "; or claim its Tiny Tapeout board instead, which reaches this Pi without the option"
         return text
     if board.setup_port:

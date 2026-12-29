@@ -28,7 +28,7 @@ from .boards import (
     Board,
     BoardId,
     _chosen,
-    carries_tt,
+    has_tt_board,
     hold_text,
     hold_warning,
     host_changed,
@@ -674,7 +674,7 @@ async def _use_tt_board(state: State, board: Board, lead: str) -> BrokerError:
 
 async def _unlisted_pi(state: State, board: Board, e: Exception) -> BrokerError | None:
     """The page of a welland Pi that carries a Tiny Tapeout board is a 404: see _use_tt_board; else None."""
-    if not (isinstance(e, SiteError) and e.status == 404 and carries_tt(board)):
+    if not (isinstance(e, SiteError) and e.status == 404 and has_tt_board(board)):
         return None
     return await _use_tt_board(
         state, board, f"ssh to {board.id} failed: welland does not list this Pi (its page is a 404)"
@@ -684,7 +684,7 @@ async def _unlisted_pi(state: State, board: Board, e: Exception) -> BrokerError 
 async def _not_offered_text(state: State, board: Board, claim: Claim | None) -> str:
     """Why this welland Pi cannot be reached without allow_unoffered, and what would help."""
     message = not_offered(board)
-    if carries_tt(board):
+    if has_tt_board(board):
         message += f"; this Pi is reached through its Tiny Tapeout board: {await _tt_instead(state, board)}"
     if claim is not None and unoffered_refusal(board) is None:
         message += (
@@ -725,7 +725,7 @@ async def _gate(state: State, board: Board, claim: Claim) -> None:
         )
     if not needs_option(board, claim.allow_unoffered):
         return
-    if carries_tt(board):
+    if has_tt_board(board):
         lead = f"{board.id} is not offered by welland and this claim has no allow_unoffered"
         raise await _use_tt_board(state, board, lead)
     raise BrokerError("not_offered", await _not_offered_text(state, board, claim))

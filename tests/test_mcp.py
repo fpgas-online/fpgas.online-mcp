@@ -31,7 +31,7 @@ from fpgas_online_mcp.cache import Cache
 from fpgas_online_mcp.claims import ClaimStore
 from fpgas_online_mcp.inuse import Verdict
 from fpgas_online_mcp.power import CycleResult
-from fpgas_online_mcp.sites import SiteClient
+from fpgas_online_mcp.sites import SiteClient, SiteError
 from fpgas_online_mcp.ssh import SshManager
 from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
@@ -1002,6 +1002,50 @@ async def test_ssh_to_such_a_pi_without_a_listed_board_points_to_list_boards(sta
         text = err(await call(c, "connect", board=TT_PI, claim_id=old.claim_id))
         assert "this Pi is reached through its Tiny Tapeout board" in text and "list_boards" in text
         assert "site tinytapeout" in text
+
+
+async def test_switch_ports_description_says_when_detail_comes(stack):
+    async with stack.session() as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    text = tools["switch_ports"].description
+    assert "When the filters leave exactly one port, the answer adds detail" in text
+    assert "An answer of one port" not in text
+
+
+def registry_with_type(stack, old, new):
+    """The welland registry fixture with every board of type `old` given type `new`."""
+    registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
+    for m in registry["machines"]:
+        for b in m.get("boards") or []:
+            if b.get("type") == old:
+                b["type"] = new
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+
+
+@pytest.mark.parametrize("kind", ["Mystery widget", "Mystery, TT FPGA in its words"])
+async def test_a_refused_pi_with_an_unknown_type_is_not_pointed_at_a_tiny_tapeout_board(stack, kind):
+    """TT_PI, not offered, whose only board has a type the tools do not know and that is not a Tiny Tapeout one
+    (a comma inside it must not make one): the refusals of claim_board, and of connect and run on a claim without
+    allow_unoffered, say not_offered and never "reached through its Tiny Tapeout board"."""
+    registry_with_type(stack, "TT chip", kind)
+    async with stack.session() as c:
+        text = err(await call(c, "claim_board", board=TT_PI, purpose="x"))
+        assert "Tiny Tapeout" not in text and "allow_unoffered" in text, text
+        old = await stack.state.claims.claim(TT_PI, 30, "old", "me:1@host")  # as an older broker could leave it
+        for name, args in (("connect", {}), ("run", {"command": "true"})):
+            text = err(await call(c, name, board=TT_PI, claim_id=old.claim_id, **args))
+            assert "Tiny Tapeout" not in text and f"welland does not offer {TT_PI}" in text, (name, text)
+
+
+@pytest.mark.parametrize(("kind", "pointed"), [("TT chip", True), (W("Mystery widget"), False)])
+async def test_a_pi_whose_page_is_a_404_is_pointed_at_its_board_only_when_it_has_one(stack, kind, pointed):
+    """_unlisted_pi: ssh found no page for the Pi (404). A Pi with a Tiny Tapeout board in the registry's own types
+    is pointed at it; one with an unknown type gets None, and the caller's not_offered or ssh error."""
+    board = dataclasses.replace(await ops._resolve(stack.state, {"board": TT_PI}), type=kind)
+    answer = await ops._unlisted_pi(stack.state, board, SiteError("welland: HTTP 404", 404))
+    assert (answer is not None) is pointed
+    if pointed:
+        assert answer.code == "use_tt_board" and "reached through its Tiny Tapeout board" in str(answer)
 
 
 # --- fleet_details and switch_ports --------------------------------------------------------------
