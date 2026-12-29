@@ -288,8 +288,8 @@ def _hold_field(key: str, value) -> str:
     return text if key == "until" and is_time(text) else wrap_untrusted(text)
 
 
-async def _welland(sites: SiteClient) -> list[Board]:
-    machines, entry = await sites.welland_registry()
+async def _welland(sites: SiteClient, live: bool = False) -> list[Board]:
+    machines, entry = await sites.welland_registry(live=live)
     boards = []
     for name, m in _chosen(machines).items():
         types = [_checked(b["type"], TYPES) for b in m.get("boards") or [] if isinstance(b, dict) and b.get("type")]
@@ -312,8 +312,8 @@ async def _welland(sites: SiteClient) -> list[Board]:
     return boards
 
 
-async def _ps1(sites: SiteClient) -> list[Board]:
-    hosts, entry = await sites.ps1_hosts()
+async def _ps1(sites: SiteClient, live: bool = False) -> list[Board]:
+    hosts, entry = await sites.ps1_hosts(live=live)
     return [_board("ps1", h, entry, condition="offered", offered=True) for h in hosts]
 
 
@@ -348,6 +348,21 @@ async def _tt_board(sites: SiteClient, slug: str, cat: Entry, live: bool = False
 async def _tinytapeout(sites: SiteClient, live: bool = False) -> list[Board]:
     slugs, cat = await sites.tt_slugs(live=live)
     return list(await asyncio.gather(*(_tt_board(sites, s, cat, live) for s in slugs)))
+
+
+async def fresh_board(sites: SiteClient, board: Board) -> Board | None:
+    """`board` as its site says it is now, for the ops that decide by it (issue 39): a welland Pi from one live read
+    of the registry (offered, condition, setup port, hold), a ps1 host from one live read of the host list (listed =
+    offered); never a cached copy. None when the site no longer lists it; SiteError when the site cannot be read, so
+    that nothing is decided from an older copy. A Tiny Tapeout board is returned as it is: nothing is decided from
+    its listing (the ops read its board page and status.json live where they act on them)."""
+    if board.site == "welland":
+        boards = await _welland(sites, live=True)
+    elif board.site == "ps1":
+        boards = await _ps1(sites, live=True)
+    else:
+        return board
+    return next((b for b in boards if b.id == board.id), None)
 
 
 async def tt_serials_on(sites: SiteClient, name: str) -> list[str | None]:
@@ -561,11 +576,11 @@ async def port_facts(sites: SiteClient, name: str, serial: str | None) -> dict |
 _LOADERS = {"welland": _welland, "ps1": _ps1, "tinytapeout": _tinytapeout}
 
 
-async def inventory(sites: SiteClient, site: str | None = None) -> Inventory:
+async def inventory(sites: SiteClient, site: str | None = None, live: bool = False) -> Inventory:
     if site is not None and site not in SITES:
         raise ValueError(f"unknown site {shown_id(site)}; sites are {', '.join(SITES)}")
     wanted = [site] if site else list(SITES)
-    results = await asyncio.gather(*(_LOADERS[s](sites) for s in wanted), return_exceptions=True)
+    results = await asyncio.gather(*(_LOADERS[s](sites, live) for s in wanted), return_exceptions=True)
     inv = Inventory()
     for s, result in zip(wanted, results, strict=True):
         if isinstance(result, SiteError):
