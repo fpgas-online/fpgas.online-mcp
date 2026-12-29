@@ -29,6 +29,7 @@ from .boards import (
     Board,
     BoardId,
     _chosen,
+    fresh_board,
     has_tt_board,
     hold_text,
     hold_warning,
@@ -312,7 +313,18 @@ def _conflict(e: ClaimConflict) -> BrokerError:
 # --- board lookup ---------------------------------------------------------------------------------
 
 
-async def _resolve(state: State, args: dict) -> Board:
+def _ps1_not_offered(name: str) -> BrokerError:
+    return BrokerError(
+        "not_offered",
+        f"ps1:{name} is not offered by ps1 right now (ps1 lists only the hosts it offers: it may be rebooting "
+        "or taken on the website); try again later or pick another board",
+    )
+
+
+async def _resolve(state: State, args: dict, live: bool = True) -> Board:
+    """The board in args. With `live` (every op that decides or reports one board's state), its state is read from
+    its site now (boards.fresh_board), never from the cached list: just after a Reset that list can still say a
+    restarting Pi is offered (issue 39). A site that cannot be read then fails the call; nothing falls back."""
     s = _str(args, "board", required=True)
     site = s.partition(":")[0] if ":" in s else None
     try:
@@ -327,11 +339,7 @@ async def _resolve(state: State, args: dict) -> Board:
         and switch_port("ps1", name)
         and BoardId("ps1", name) not in {b.id for b in inv.boards}
     ):
-        raise BrokerError(
-            "not_offered",
-            f"ps1:{name} is not offered by ps1 right now (ps1 lists only the hosts it offers: it may be rebooting "
-            "or taken on the website); try again later or pick another board",
-        )
+        raise _ps1_not_offered(name)
     try:
         board_id = BoardId.parse(s, [b.id for b in inv.boards])
     except ValueError as e:
@@ -344,7 +352,21 @@ async def _resolve(state: State, args: dict) -> Board:
                 "site_unavailable", f"cannot look up {board_id}: {'; '.join(down)}; try again in a minute"
             )
         raise BrokerError("bad_board", f"no such board {board_id}; use list_boards")
-    return found
+    if not live:
+        return found
+    try:
+        fresh = await fresh_board(state.sites, found)
+    except SiteError as e:
+        raise BrokerError(
+            "site_unavailable",
+            f"cannot read the state of {found.id} from {found.site} now ({wrap_untrusted(str(e))}); not deciding "
+            "from an older copy: try again in a minute",
+        ) from e
+    if fresh is None:
+        if found.site == "ps1":
+            raise _ps1_not_offered(found.name)
+        raise BrokerError("bad_board", f"{found.id} is no longer listed by {found.site}; use list_boards")
+    return fresh
 
 
 def _claim_for(state: State, board: Board, args: dict, conn: Conn) -> Claim:
@@ -954,7 +976,7 @@ async def _fleet_host(state: State, args: dict) -> tuple[Board, BoardId, dict, l
     s = _str(args, "board", required=True)
     if s.partition(":")[0] == "ps1" and ":" in s:
         raise BrokerError("no_fleet", NO_FLEET)
-    board = await _resolve(state, args)
+    board = await _resolve(state, args, live=False)  # fleet keeps the cached registry and shows its as_of
     if board.site == "ps1":
         raise BrokerError("no_fleet", NO_FLEET)
     host = board.id

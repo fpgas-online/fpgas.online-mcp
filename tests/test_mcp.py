@@ -1657,3 +1657,130 @@ async def test_a_session_whose_idle_connection_the_broker_closed_is_told_the_con
             "Error: lost the connection to the local fpgas-online broker; retry the call (it restarts on demand)."
         )
     assert stack.power.calls == []
+
+
+# --- issue 39: the ops that decide or report one board's state read its site live ----------------------------------
+
+REGISTRY = ("welland.fpgas.online", "/fleet/registry.json")
+PS1_LIST = ("ps1.fpgas.online", "/fpgas/")
+
+
+def _registry_now(stack, **fields):
+    """The welland registry, with pi-sw1-p2's entry changed as the site would say it now (a Reset: checking)."""
+    registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
+    for m in registry["machines"]:
+        if m.get("hostname") == "pi-sw1-p2":
+            m.update(fields)
+    stack.site.override[REGISTRY] = httpx.Response(200, json=registry)
+
+
+def _reset(stack):
+    _registry_now(stack, condition="checking", offered=False)
+
+
+async def test_board_status_says_a_reset_pi_is_restarting_at_once(stack):
+    async def listed(c):
+        out = json.loads(text_of(await call(c, "list_boards", site="welland")))
+        row = dict(zip(out["columns"], next(b for b in out["boards"] if b[0] == WELLAND), strict=True))
+        return row, out["sites"]["welland"]["as_of"]
+
+    async with stack.session() as c:
+        row, _ = await listed(c)
+        assert row["condition"] == "operational" and row["offered"] is True
+        _reset(stack)  # inside the registry's 60 s cache time
+        status = json.loads(text_of(await call(c, "board_status", board=WELLAND, check_use=False)))
+        assert status["board"]["condition"] == "checking" and status["board"]["offered"] is False
+
+
+async def test_claim_board_refuses_a_pi_reset_inside_the_cache_time(stack):
+    async with stack.session() as c:
+        await call(c, "list_boards", site="welland")  # the cached registry says offered
+        _reset(stack)
+        text = err(await call(c, "claim_board", board=WELLAND, purpose="x"))
+        assert "welland does not offer welland:pi-sw1-p2 (condition checking)" in text, text
+    assert stack.state.claims.for_board(WELLAND) is None
+
+
+async def test_connect_run_and_power_cycle_refuse_a_pi_reset_after_its_claim(stack):
+    async with stack.session() as c:
+        claim = json.loads(text_of(await call(c, "claim_board", board=WELLAND, purpose="x")))
+        _reset(stack)
+        for name, args in (("connect", {}), ("run", {"command": "true"}), ("power_cycle", {})):
+            text = err(await call(c, name, board=WELLAND, claim_id=claim["claim_id"], **args))
+            assert "welland does not offer welland:pi-sw1-p2 (condition checking)" in text, (name, text)
+    assert stack.power.calls == []
+
+
+@pytest.mark.parametrize(
+    "op, args",
+    [
+        ("board_status", {"check_use": False}),
+        ("claim_board", {"purpose": "x"}),
+        ("connect", {}),
+        ("run", {"command": "true"}),
+        ("power_cycle", {}),
+    ],
+)
+async def test_a_registry_that_cannot_be_read_now_fails_the_op_and_nothing_is_decided_from_the_cache(stack, op, args):
+    async with stack.session() as c:
+        if op in ("connect", "run", "power_cycle"):
+            claim = json.loads(text_of(await call(c, "claim_board", board=WELLAND, purpose="held")))
+            args = {**args, "claim_id": claim["claim_id"]}
+        else:
+            await call(c, "list_boards", site="welland")  # a fresh cached copy that says offered
+        before = stack.state.claims.for_board(WELLAND)
+        stack.site.override[REGISTRY] = httpx.Response(503, text="restarting")
+        text = err(await call(c, op, board=WELLAND, **args))
+        assert "cannot read the state of welland:pi-sw1-p2 from welland now" in text, text
+        assert "not deciding from an older copy" in text
+    assert stack.state.claims.for_board(WELLAND) == before and stack.power.calls == []
+
+
+async def test_a_ps1_host_gone_from_the_list_is_not_offered_at_once(stack):
+    async with stack.session() as c:
+        assert not (await call(c, "board_status", board="ps1:pi3", check_use=False)).is_error
+        stack.site.override[PS1_LIST] = httpx.Response(200, text="<html><body>no hosts</body></html>")
+        text = err(await call(c, "board_status", board="ps1:pi3", check_use=False))
+        assert "ps1:pi3 is not offered by ps1 right now" in text, text
+
+
+async def test_a_ps1_list_that_cannot_be_read_now_fails_the_claim(stack):
+    async with stack.session() as c:
+        assert not (await call(c, "board_status", board="ps1:pi3", check_use=False)).is_error  # cached: listed
+        stack.site.override[PS1_LIST] = httpx.Response(503, text="down")
+        text = err(await call(c, "claim_board", board="ps1:pi3", purpose="x"))
+        assert "cannot read the state of ps1:pi3 from ps1 now" in text, text
+    assert stack.state.claims.for_board("ps1:pi3") is None
+
+
+async def test_requests_per_call_one_live_read_for_the_single_board_ops_none_for_list_boards_and_fleet(stack):
+    """With the cache fresh: list_boards and fleet_details read the registry from the cache (no request); each op
+    that decides or reports one welland Pi reads it once, live."""
+    async with stack.session() as c:
+        await call(c, "list_boards", site="welland")
+        n = stack.site.count("/fleet/registry.json")
+        await call(c, "list_boards", site="welland")
+        await call(c, "fleet_details", board=WELLAND)
+        assert stack.site.count("/fleet/registry.json") == n
+        claim = json.loads(text_of(await call(c, "claim_board", board=WELLAND, purpose="x")))
+        assert stack.site.count("/fleet/registry.json") == n + 1
+        for op, args in (("board_status", {"check_use": False}), ("connect", {}), ("run", {"command": "true"})):
+            m = stack.site.count("/fleet/registry.json")
+            await call(c, op, board=WELLAND, claim_id=claim["claim_id"], **args) if op != "board_status" else (
+                await call(c, op, board=WELLAND, **args)
+            )
+            assert stack.site.count("/fleet/registry.json") == m + 1, op
+
+
+async def test_list_boards_and_fleet_keep_the_cached_registry_with_its_as_of(stack):
+    async with stack.session() as c:
+        first = json.loads(text_of(await call(c, "list_boards", site="welland")))
+        _reset(stack)
+        again = json.loads(text_of(await call(c, "list_boards", site="welland")))
+        row = dict(zip(again["columns"], next(b for b in again["boards"] if b[0] == WELLAND), strict=True))
+        assert (
+            row["condition"] == "operational"
+            and again["sites"]["welland"]["as_of"] == first["sites"]["welland"]["as_of"]
+        )
+        assert not (await call(c, "fleet_details", board=WELLAND)).is_error
+        assert stack.site.count("/fleet/registry.json") == 1  # both from the cache
