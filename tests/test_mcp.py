@@ -1004,6 +1004,14 @@ async def test_ssh_to_such_a_pi_without_a_listed_board_points_to_list_boards(sta
         assert "site tinytapeout" in text
 
 
+async def test_switch_ports_description_says_when_detail_comes(stack):
+    async with stack.session() as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    text = tools["switch_ports"].description
+    assert "When the filters leave exactly one port, the answer adds detail" in text
+    assert "An answer of one port" not in text
+
+
 def registry_with_type(stack, old, new):
     """The welland registry fixture with every board of type `old` given type `new`."""
     registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())

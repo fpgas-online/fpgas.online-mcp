@@ -403,7 +403,8 @@ answers HTTP 404.
 - `board.present: false` means the Pi does not see the board on USB: unknown, for both kinds.
 - **Idle** (FPGA board) is `reachable: true`, `clients: 0` and `idle_display.state` `loaded`
   or `left: <design>` on two reads at least 20.5 s apart (15 s, plus the site's 5 s cache).
-  Anything else is not idle.
+  Anything else is not idle. The MCP server's check fetches `status.json` afresh for each read and
+  never answers from its own 10 s cache, which would make two reads one.
 - **Idle** (chip board) is `reachable: true`, `board.present: true`, `clients: 0` and
   an `idle_display.state` other than `in use` on two reads at least 20.5 s apart. `clients`
   above 0 or `in use` is in use; anything unreadable is unknown.

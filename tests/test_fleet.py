@@ -264,6 +264,18 @@ def test_one_port_has_the_detail_and_a_list_has_not():
     assert "detail" not in fleet.switch_ports(switches(), HOSTNAMES, switch=1, limit=1)  # one of many
 
 
+def test_detail_only_when_the_filters_leave_exactly_one_port():
+    """A page that shows one port of several (limit, or an offset to the last) has no detail; the tool's
+    description says the same (issue 48)."""
+    total = fleet.switch_ports(switches(), HOSTNAMES, switch=1)["total"]
+    assert total > 1
+    last = fleet.switch_ports(switches(), HOSTNAMES, switch=1, offset=total - 1)
+    assert len(last["ports"]) == 1 and "detail" not in last
+    assert "detail" not in fleet.switch_ports(switches(), HOSTNAMES, switch=1, offset=1, limit=1)
+    assert fleet.switch_ports(switches(), HOSTNAMES, switch=1, port=2, offset=1)["ports"] == []
+    assert "detail" in fleet.switch_ports(switches(), HOSTNAMES, switch=1, port=2)
+
+
 def test_the_detail_of_a_crowded_port_keeps_the_answer_whole():
     data = switches()
     row = data[0]["ports"][1]
