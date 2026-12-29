@@ -266,10 +266,11 @@ async def _live_host(state: State, board: Board) -> BoardId | None:
 async def _pi_hold(state: State, board: Board, host: str | None) -> dict | None:
     """The hold on a board of the Pi this board is on: its own registry entry's, or for a Tiny Tapeout board (listed
     from its own site, which says nothing of holds) that of `host`, its Pi, in the welland registry. A registry that
-    cannot be read is site_unavailable: whether a held board would be cut is not guessed."""
+    cannot be read is site_unavailable: whether a held board would be cut is not guessed. Read live, as _resolve
+    reads a welland Pi's own entry: a hold put on just now must stop a claim's note and a power cycle (issue 39)."""
     if board.site != "tinytapeout" or not host:
         return board.held
-    inv = await inventory(state.sites, "welland")
+    inv = await inventory(state.sites, "welland", live=True)
     if "welland" in inv.notes and inv.notes["welland"].startswith("unavailable"):
         raise BrokerError(
             "site_unavailable",
@@ -322,9 +323,11 @@ def _ps1_not_offered(name: str) -> BrokerError:
 
 
 async def _resolve(state: State, args: dict, live: bool = True) -> Board:
-    """The board in args. With `live` (every op that decides or reports one board's state), its state is read from
-    its site now (boards.fresh_board), never from the cached list: just after a Reset that list can still say a
-    restarting Pi is offered (issue 39). A site that cannot be read then fails the call; nothing falls back."""
+    """The board in args. With `live` (every op that decides by one board's state), a welland Pi's or a ps1 host's
+    state is read from its site now (boards.fresh_board), never from the cached list: just after a Reset that list can
+    still say a restarting Pi is offered (issue 39). A site that cannot be read then fails the call; nothing falls
+    back. A Tiny Tapeout board comes as listed (its condition from a status.json cached up to TTL_TT_STATUS_S): the
+    ops decide nothing by it, and read its board page and status.json live where they act on them."""
     s = _str(args, "board", required=True)
     site = s.partition(":")[0] if ":" in s else None
     try:

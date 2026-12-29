@@ -576,11 +576,11 @@ async def port_facts(sites: SiteClient, name: str, serial: str | None) -> dict |
 _LOADERS = {"welland": _welland, "ps1": _ps1, "tinytapeout": _tinytapeout}
 
 
-async def inventory(sites: SiteClient, site: str | None = None) -> Inventory:
+async def inventory(sites: SiteClient, site: str | None = None, live: bool = False) -> Inventory:
     if site is not None and site not in SITES:
         raise ValueError(f"unknown site {shown_id(site)}; sites are {', '.join(SITES)}")
     wanted = [site] if site else list(SITES)
-    results = await asyncio.gather(*(_LOADERS[s](sites) for s in wanted), return_exceptions=True)
+    results = await asyncio.gather(*(_LOADERS[s](sites, live) for s in wanted), return_exceptions=True)
     inv = Inventory()
     for s, result in zip(wanted, results, strict=True):
         if isinstance(result, SiteError):

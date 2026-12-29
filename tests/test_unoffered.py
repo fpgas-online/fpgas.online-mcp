@@ -568,6 +568,17 @@ async def test_a_tiny_tapeout_board_on_a_pi_with_a_held_board_is_told_and_not_cy
     assert not stack.power.claims
 
 
+async def test_a_hold_put_on_a_tiny_tapeout_boards_pi_just_now_stops_its_power_cycle(stack):  # noqa: F811
+    """The hold is read from the registry live, not from the copy cached when the board was claimed (issue 39)."""
+    async with broker() as c:
+        claim = await c.call("claim_board", board=TT, purpose="design test")
+        assert "held" not in claim
+        hold_one_of_two(stack, "pi-sw2-p11")  # inside the registry's 60 s cache time
+        e = await refused(c, "power_cycle", board=TT)
+        assert e.code == "held"
+    assert not stack.power.claims
+
+
 async def test_a_tiny_tapeout_claim_with_an_unreadable_registry_is_refused_loudly(stack):  # noqa: F811
     stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(503)
     async with broker() as c:

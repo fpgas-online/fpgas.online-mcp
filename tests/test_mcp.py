@@ -1744,13 +1744,28 @@ async def test_a_ps1_host_gone_from_the_list_is_not_offered_at_once(stack):
         assert "ps1:pi3 is not offered by ps1 right now" in text, text
 
 
-async def test_a_ps1_list_that_cannot_be_read_now_fails_the_claim(stack):
+@pytest.mark.parametrize(
+    "op, args",
+    [
+        ("board_status", {"check_use": False}),
+        ("claim_board", {"purpose": "x"}),
+        ("connect", {}),
+        ("run", {"command": "true"}),
+        ("power_cycle", {}),
+    ],
+)
+async def test_a_ps1_list_that_cannot_be_read_now_fails_the_op(stack, op, args):
     async with stack.session() as c:
-        assert not (await call(c, "board_status", board="ps1:pi3", check_use=False)).is_error  # cached: listed
+        if op in ("connect", "run", "power_cycle"):
+            claim = json.loads(text_of(await call(c, "claim_board", board="ps1:pi3", purpose="held")))
+            args = {**args, "claim_id": claim["claim_id"]}
+        else:
+            assert not (await call(c, "board_status", board="ps1:pi3", check_use=False)).is_error  # cached: listed
+        before = stack.state.claims.for_board("ps1:pi3")
         stack.site.override[PS1_LIST] = httpx.Response(503, text="down")
-        text = err(await call(c, "claim_board", board="ps1:pi3", purpose="x"))
+        text = err(await call(c, op, board="ps1:pi3", **args))
         assert "cannot read the state of ps1:pi3 from ps1 now" in text, text
-    assert stack.state.claims.for_board("ps1:pi3") is None
+    assert stack.state.claims.for_board("ps1:pi3") == before and stack.power.calls == []
 
 
 async def test_requests_per_call_one_live_read_for_the_single_board_ops_none_for_list_boards_and_fleet(stack):
