@@ -82,8 +82,11 @@ if [ -n "$self" ]; then
     END {
       if (c != 1) { print "no " (c+0) " panes carry the nonce"; exit }
       if (s !~ /^[A-Za-z0-9_-]+$/) { print "no its window names no login session"; exit }
+      if (s == "default") { print "no its window names the shared session default"; exit }
       if (grp[s] != "default") { print "no its session is not in the group of default"; exit }
-      if (att[s] != 1 || cc != 1) { print "no its session has " (cc+0) " clients"; exit }
+      if (grp["default"] != "default") { print "no no session default lists the windows of its group"; exit }
+      if (cc != 1) { print "no its session has " (cc+0) " clients"; exit }
+      if (att[s] != 1) { print "no tmux counts " (att[s]+0) " clients attached to its session"; exit }
       if (ctty !~ /^\/dev\/pts\/[0-9]+$/ || ptty !~ /^\/dev\/pts\/[0-9]+$/) { print "no no terminal for its client or pane"; exit }
       t=substr(ctty, 6); l=args[pp[cpid]]
       if (l !~ /^sshd(-session)?: [^ @]+@/) { print "no its client was not started by an ssh login"; exit }
@@ -364,17 +367,14 @@ terminal`. Read the last line. The MCP tools take a non-zero exit status of the 
 
 ### Leaving out your own web terminal
 
-A check made while your own web terminal is open reads it as somebody using the board. To leave
-it out, make a fresh nonce (16 to 64 letters and digits), type `tmux set-option -p @fo_self
-<nonce>` in that terminal (nobody else's keys reach its pane), and put the nonce between the
-quotes of the script's `self=''`. The script prints `left out as yours: tmux client /dev/pts/N
-(session S), ssh terminal pts/N, its pane pts/M` only when exactly one pane carries the nonce,
-its window's login session S is in the group of `default` with exactly one client, and that
-client was started by the ssh login on its own terminal. Otherwise: `yours: nothing left out
-(<why>)`, and your terminal counts; a nonce of another form is absent. Never hidden: programs
-running in any window (yours too), other logins' commands, `~/Uploads`, the connections, any
-second client. S's key presses do not count for the windows rule while S is left out (each
-window of S is also in `default`). The MCP tools do not offer this.
+To leave your own open web terminal out of a check, make a fresh nonce (16 to 64 letters and
+digits), type `tmux set-option -p @fo_self <nonce>` in it, and put the nonce in the script's
+`self=''`. It prints `left out as yours: …` only when exactly one pane carries the nonce, its
+window's login session S (not `default`) is in the group of an existing `default` with one
+client, started by the ssh login on that client's terminal; else `yours: nothing left out
+(<why>)`. Never hidden: programs in any window (yours too), other logins' commands,
+`~/Uploads`, connections, any second client. S's key presses do not count for the windows rule
+(its windows are listed under `default`). The MCP tools do not offer this.
 
 ### Recognising the website's terminal
 

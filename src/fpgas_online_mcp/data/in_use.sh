@@ -37,8 +37,11 @@ if [ -n "$self" ]; then
     END {
       if (c != 1) { print "no " (c+0) " panes carry the nonce"; exit }
       if (s !~ /^[A-Za-z0-9_-]+$/) { print "no its window names no login session"; exit }
+      if (s == "default") { print "no its window names the shared session default"; exit }
       if (grp[s] != "default") { print "no its session is not in the group of default"; exit }
-      if (att[s] != 1 || cc != 1) { print "no its session has " (cc+0) " clients"; exit }
+      if (grp["default"] != "default") { print "no no session default lists the windows of its group"; exit }
+      if (cc != 1) { print "no its session has " (cc+0) " clients"; exit }
+      if (att[s] != 1) { print "no tmux counts " (att[s]+0) " clients attached to its session"; exit }
       if (ctty !~ /^\/dev\/pts\/[0-9]+$/ || ptty !~ /^\/dev\/pts\/[0-9]+$/) { print "no no terminal for its client or pane"; exit }
       t=substr(ctty, 6); l=args[pp[cpid]]
       if (l !~ /^sshd(-session)?: [^ @]+@/) { print "no its client was not started by an ssh login"; exit }

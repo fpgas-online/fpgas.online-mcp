@@ -535,6 +535,11 @@ def test_a_visitor_beside_the_caller_is_in_use(scratch, awk):
         ({"self_panes": "%3|/dev/pts/7|default-4|someoneElse12345\n"}, "0 panes carry"),
         ({"self_panes": f"%3|/dev/pts/7||{NONCE}\n"}, "names no login session"),
         ({"sessions": "default-4|other|1\n"}, "not in the group of default"),
+        ({"sessions": "default-4|default|1\n"}, "no session default lists the windows"),  # default was closed
+        ({"sessions": "default|other|0\ndefault-4|default|1\n"}, "no session default lists the windows"),
+        ({"self_panes": f"%3|/dev/pts/7|default|{NONCE}\n", "sessions": "default|default|1\n",
+          "self_clients": "8001|/dev/pts/5|default\n"}, "names the shared session default"),
+        ({"sessions": "default|default|0\ndefault-4|default|2\n"}, "tmux counts 2 clients attached"),
         ({"sessions": "default|default|0\ndefault-4|default|2\n",  # a visitor switched into the caller's session
           "self_clients": "8001|/dev/pts/5|default-4\n8101|/dev/pts/9|default-4\n"}, "has 2 clients"),
         ({"ps_u": "8000 1 500 bash\n8001 8000 500 tmux new-session -t default\n"}, "not started by an ssh login"),
@@ -605,3 +610,23 @@ def test_no_single_awk_failure_with_a_nonce_hides_a_visitor(scratch):
         out = run_script(scratch / str(n), awk, awk_fails_at=n, **case)
         assert verdict_of(out) != "verdict: idle", (n, out)
         assert inuse.parse_script_output(out)[0] != "idle", (n, out)
+
+
+
+def test_the_callers_terminal_is_left_out_where_who_does_not_list_it(scratch, awk):
+    """sshd's terminal for the caller's login, missing from who: the not-in-who path leaves it out too."""
+    case = {**MINE, "who": "pi pts/7 2026-12-29 10:00 . 8002 (tmux(8002).%3)\n", "ps_a": "1 sshd-session: pi@pts/5\n"}
+    assert "pts/5 (not-in-who)" in run_script(scratch / "a", awk, **case)
+    out = run_script(scratch / "b", awk, self_token=NONCE, **case)
+    assert "left out as yours" in out and "pts/5 (not-in-who)" not in out, out
+
+
+def test_a_help_shaped_pane_beside_a_person_leaves_the_person_in_use(scratch, awk):
+    """A pane shaped like the help window is left out of the ssh terminals; the person beside it still counts by
+    their own terminal, their tmux client and the program in their window."""
+    out = run_script(scratch, awk, who=HELP_WHO + PERSON_WHO, pane_ttys=HELP_PANE + "/dev/pts/2 bash -l\n",
+                     clients="{ago20} /dev/pts/0 default-2\n", panes=PANES_MINICOM % (200, 200))  # fmt: skip
+    assert "the help window (setup-pi): pts/1" in out, out
+    for signal in ("ssh terminal, 0 s ago", "tmux client, 20 s ago", "a program running in a tmux window"):
+        assert f"active: {signal}" in out, out
+    assert verdict_of(out) == "verdict: in use" and inuse.parse_script_output(out)[0] == "in use", out
