@@ -12,7 +12,7 @@ from test_mcp import REPO_TMP, UNTRUSTED, WELLAND
 from test_mcp import stack as stack  # noqa: F401  (fixture)
 
 import fpgas_online_mcp
-from fpgas_online_mcp.cli import _presence, main
+from fpgas_online_mcp.cli import _presence, holder, main
 from fpgas_online_mcp.inuse import Verdict
 from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
@@ -344,3 +344,30 @@ def test_fleet_and_switches_text_strip_control_characters():
     for bad in ("\x1b", "\x07", "\x00", "\r"):
         assert bad not in out
     assert "Pi 3" in out and "ov5647" in out and "pi-sw1-p2" in out
+
+
+async def test_broker_status_lists_the_connections_and_which_keep_it_busy(stack, capsys):
+    stack.broker.idle_conn_s = 0.2
+    async with stack.session("quiet:1@h") as quiet:
+        await quiet.call_tool("list_boards", {"site": "ps1"})
+        await asyncio.sleep(0.4)  # idle past the limit
+        async with stack.session("busy:1@h") as busy:
+            await busy.call_tool("list_boards", {"site": "ps1"})
+            code, out, _ = await cli(capsys, "broker", "status")
+            assert code == 0, out
+            lines = out.split("connections: 3 (one with no call for 0 s", 1)[1].splitlines()[1:]
+            v = fpgas_online_mcp.__version__
+            assert sorted(lines) == sorted([
+                f"  {W(holder())} (version {v}): this CLI",
+                f"  {W('busy:1@h')} (version {v}): keeps it busy",
+                f"  {W('quiet:1@h')} (version {v}): idle",
+            ]), out  # fmt: skip
+            code, out, _ = await cli(capsys, "broker", "stop")
+            assert code == 1 and "a call in the last 0 s from " + W("busy:1@h") in out and "quiet" not in out, out
+
+
+async def test_broker_status_with_a_broker_that_does_not_list_connections(stack, capsys):
+    del stack.broker._handlers["connections"]
+    stack.broker.version = "0.0.300"
+    code, out, _ = await cli(capsys, "broker", "status")
+    assert code == 0 and "connections: this broker (version 0.0.300) does not list them" in out

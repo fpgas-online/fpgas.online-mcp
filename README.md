@@ -156,7 +156,8 @@ fpgas-online broker status|stop
 Add `--json` for the raw result. Run it with `uvx --from fpgas-online-mcp@latest fpgas-online ...`
 or `uv run fpgas-online ...` in a checkout. `fpgas-online broker stop` stops
 the broker unless claims are live (it says who holds them) or another session
-is connected to it.
+has a call running or made one in the last minute (it names them). `fpgas-online
+broker status` lists the connections and which of them keep the broker busy.
 
 ## Where state lives
 
@@ -218,8 +219,9 @@ in-use check says unknown (never idle) and names the file until it is fixed.
 ## Stopping the broker
 
 One broker per user serves all sessions and exits when idle. Stop it with
-`fpgas-online broker stop` (refused while claims are live or another session is
-connected). A newer client replaces an older broker once it is idle; until then,
+`fpgas-online broker stop` (refused while claims are live or another session
+has a call running or made one in the last minute). A newer client replaces an
+older broker once it is idle; until then,
 and for older clients, sessions of different versions share the running broker.
 
 When upgrading, run one broker version per machine: stop the old broker (or let

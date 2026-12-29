@@ -66,10 +66,12 @@ class BrokerClient:
                     resp = decode(line)
                     if resp.get("id") in (req_id, None):
                         break  # skip replies to earlier abandoned requests
-            except BaseException:
+            except BaseException as e:
                 # Cancelled or failed mid-call: replies could now pair with the wrong request.
                 self._broken = True
                 self._writer.close()
+                if isinstance(e, OSError):  # the broker had closed the connection (ConnectionResetError on the write)
+                    raise BrokerError("disconnected", f"the connection to the broker was lost ({e})") from e
                 raise
         if resp.get("ok"):
             return resp.get("result")
