@@ -1,6 +1,6 @@
-"""Record what the PUBLISHED fpgas-online-mcp 0.0.295 gives for one stated ~/Uploads window (issue 61's test that one
-window keeps that rule exactly, tests/test_own_windows.py). Run it outside this repository, so that the published
-package is the one imported, never this tree:
+"""Record what the PUBLISHED fpgas-online-mcp 0.0.295 gives for one stated ~/Uploads window, for issue 61's tests that
+one window keeps that rule exactly (tests/test_inuse.py, tests/test_power.py). Run it outside this repository, so that
+the published package is the one imported, never this tree:
 
     uvx --from 'fpgas-online-mcp==0.0.295' python record_one_window.py > one_window_0.0.295.json
 """
