@@ -13,11 +13,15 @@ from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
 
-TOPICS = ("boards", "ssh", "power", "in-use", "tinytapeout")
+TOPICS = ("boards", "ssh", "power", "in-use", "in-use-script", "tinytapeout")
 LIMIT = 4096  # the broker op's answer, for an older front end that shows at most this much
 # The most a whole topic may be: a page that grows past it fails the tests and must be split into topics before
-# it ships; the tool never cuts one. The longest today, in-use, is about 26 KB.
+# it ships; the tool never cuts one. In-use reached 32,606 bytes (issue 55); its script became the topic in-use-script.
 MAX_BYTES = 32768
+# Every topic must leave this much of MAX_BYTES free (tests/test_mcp.py): the warning comes while a page can still
+# take one more change: the in-use script's largest growth in one commit since it was added was 3,041 bytes
+# (a862be1), and this is about twice that. So a split is its own change, not a fix to a red publish.
+MIN_ROOM = 6144
 SOURCE_URL = "https://github.com/fpgas-online/fpgas.online-mcp/blob/main/skills/fpgas-online"
 DOCS_URL = "https://docs.fpgas.online/en/latest/user/index.html"
 

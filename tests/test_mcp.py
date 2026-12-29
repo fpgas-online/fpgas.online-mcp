@@ -358,6 +358,12 @@ def test_no_guide_answer_ends_without_saying_there_is_more():
             assert "trimmed" in short and guide.SOURCE_URL in short.split("trimmed", 1)[1], topic
 
 
+def test_every_topic_leaves_room():
+    """Each whole topic stays MIN_ROOM under MAX_BYTES, so a page is split before an addition can fail a publish."""
+    room = {topic: guide.MAX_BYTES - len(guide.text(topic).encode()) for topic in (None, *guide.TOPICS)}
+    assert all(r >= guide.MIN_ROOM for r in room.values()), f"bytes left under {guide.MAX_BYTES}: {room}"
+
+
 def test_guide_reads_shipped_skill_files():
     root = guide.skill_dir()
     assert (root / "SKILL.md").is_file()

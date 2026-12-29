@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / "skills" / "fpgas-online"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REFERENCES = SKILL_DIR / "references"
-EXPECTED_REFERENCES = {"boards.md", "ssh.md", "power.md", "in-use.md", "tinytapeout.md"}
+EXPECTED_REFERENCES = {"boards.md", "ssh.md", "power.md", "in-use.md", "in-use-script.md", "tinytapeout.md"}
 REFERENCE_LINK = re.compile(r"references/([\w.-]+\.md)")
 
 

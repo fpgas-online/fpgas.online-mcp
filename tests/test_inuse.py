@@ -102,9 +102,9 @@ def script_out(verdict, *extra, uploads=None):
 # --- script ---------------------------------------------------------------------------------
 
 
-def test_script_matches_in_use_md():
-    md = (ROOT / "skills/fpgas-online/references/in-use.md").read_text()
-    block = re.search(r"```sh\n(.*?)```", md.split("## welland and ps1", 1)[1], re.S)[1]
+def test_script_matches_in_use_script_md():
+    md = (ROOT / "skills/fpgas-online/references/in-use-script.md").read_text()
+    block = re.search(r"```sh\n(.*?)```", md, re.S)[1]
     shipped = (ROOT / "src/fpgas_online_mcp/data/in_use.sh").read_text()
     assert shipped.rstrip("\n") == block.rstrip("\n")
 
