@@ -397,7 +397,7 @@ async def _connections_text(c: BrokerClient, version: str) -> str:
         "being replaced)"
     ]
     for r in rows:
-        who = f"{r['holder'] or 'no holder given'} (version {r['version'] or 'not given'})"
+        who = clean_text(f"{r['holder'] or 'no holder given'} (version {r['version'] or 'not given'})")
         state = "this CLI" if r["this"] else ("keeps it busy" if r["keeps_busy"] else "idle")
         lines.append(f"  {who}: {state}")
     return "\n".join(lines)
@@ -438,7 +438,7 @@ async def _broker_cmd(args: argparse.Namespace) -> tuple[Any, str | None, int]:
             if e.code != "busy":
                 raise
             claims = (await c.call("claims"))["claims"]
-            text = f"not stopped: the broker is busy ({e.message})"
+            text = f"not stopped: the broker is busy ({clean_text(e.message)})"
             if claims:
                 held = sorted({c["holder"] for c in claims})
                 text += f"; claim holders: {', '.join(held)}\n" + fmt_claims({"claims": claims})

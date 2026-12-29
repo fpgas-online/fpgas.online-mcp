@@ -69,6 +69,7 @@ class Broker:
         self._handlers: dict[str, Handler] = {}
         self._stop = asyncio.Event()
         self._stop_after_response = False
+        self._stopper: Conn | None = None  # the connection whose shutdown_if_idle was accepted
         self.register("ping", self._ping)
         self.register("shutdown_if_idle", self._shutdown_if_idle)
         self.register("connections", self._connections)
@@ -141,6 +142,7 @@ class Broker:
         if self.in_flight > 1:  # this request is one of them
             raise BrokerError("busy", "the broker is handling other requests")
         self._stop_after_response = True
+        self._stopper = conn
         return {"stopping": True}
 
     async def _connections(self, args: dict, conn: Conn) -> dict:
@@ -218,6 +220,7 @@ async def _serve_conn(
                 return
             if broker.stopping:  # shutdown_if_idle accepted: this request is not run, its client sees the close
                 return
+            conn.last_active = broker.clock()  # any request, also one answered bad_request or unknown_op
             try:
                 response = await broker.dispatch(decode(line), conn)
             except BrokerError as e:
@@ -230,6 +233,8 @@ async def _serve_conn(
     except (ConnectionError, asyncio.IncompleteReadError):
         pass
     finally:
+        if broker._stopper is conn:  # its shutdown was accepted: stop, even if it hung up before its answer
+            broker.stop()
         writers.discard(writer)
         broker.conns.discard(conn)
         if broker.on_disconnect:

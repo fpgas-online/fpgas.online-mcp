@@ -772,7 +772,7 @@ async def test_a_request_that_arrives_once_the_broker_is_stopping_is_never_run(e
     async def shutdown(args, conn):
         result = await real(args, conn)  # accepted: the broker is stopping
         late.append(asyncio.create_task(idle.call("record")))  # the idle client sends a request now
-        await asyncio.sleep(0.2)  # long enough for the broker to read it
+        await asyncio.wait({late[0]}, timeout=5)  # answered (run) or its connection closed (not run)
         return result
 
     broker.register("shutdown_if_idle", shutdown)
@@ -870,3 +870,30 @@ async def test_a_version_not_of_a_versions_form_is_wrapped():
     await broker.dispatch({"id": 1, "op": "ping", "holder": "h", "version": "1.0 <x>"}, conn)
     res = await broker.dispatch({"id": 2, "op": "connections"}, conn)
     assert res["result"]["connections"][0]["version"] == W("1.0 <x>")
+
+
+async def test_an_accepted_shutdown_stops_the_broker_even_if_the_asker_hung_up_before_its_answer(env):
+    broker, old = await _old_broker_with(env)
+    reader, writer = await asyncio.open_unix_connection(str(paths.runtime_dir() / SOCK_NAME))
+    writer.write(b'{"id": 1, "op": "shutdown_if_idle", "args": {}}\n')
+    await writer.drain()
+    writer.close()  # gone before the answer
+    await asyncio.wait_for(old, timeout=5)  # the broker stopped: it does not linger, dropping every request
+
+
+async def test_a_request_answered_unknown_op_counts_as_a_call(env):
+    """A newer client calling an op the older broker lacks is still using it: it keeps the broker busy."""
+    broker, old = await _old_broker_with(env)
+    other = await client.connect("newer:1@h", spawn=False)
+    await asyncio.sleep(0.4)  # idle past the limit since it connected
+    with pytest.raises(BrokerError) as e:
+        await other.call("no_such_op")
+    assert e.value.code == "unknown_op"
+    probe = await client.connect("probe:1@h", spawn=False)
+    with pytest.raises(BrokerError) as e:
+        await probe.call("shutdown_if_idle")
+    assert e.value.code == "busy" and W("newer:1@h") in e.value.message
+    await probe.close()
+    await other.close()
+    broker.stop()
+    await old

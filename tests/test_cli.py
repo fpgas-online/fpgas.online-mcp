@@ -371,3 +371,13 @@ async def test_broker_status_with_a_broker_that_does_not_list_connections(stack,
     stack.broker.version = "0.0.300"
     code, out, _ = await cli(capsys, "broker", "status")
     assert code == 0 and "connections: this broker (version 0.0.300) does not list them" in out
+
+
+async def test_broker_status_and_stop_strip_control_characters_from_holders(stack, capsys):
+    async with stack.session("\x1b]0;owned\x07evil\x1b[2J:1@h") as s:
+        await s.call_tool("list_boards", {"site": "ps1"})
+        _, status, _ = await cli(capsys, "broker", "status")
+        _, stop, _ = await cli(capsys, "broker", "stop")
+    assert "evil" in status and "evil" in stop
+    for bad in ("\x1b", "\x07"):
+        assert bad not in status and bad not in stop
