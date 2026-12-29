@@ -7,6 +7,7 @@ description, annotations=ToolAnnotations(...))`; each tool returns a `CallToolRe
 failure) so errors reach the agent as results, never as protocol errors or tracebacks.
 """
 
+import asyncio
 import os
 import socket
 from collections.abc import Awaitable, Callable
@@ -170,25 +171,51 @@ def _result(text: str, is_error: bool = False) -> CallToolResult:
 
 
 Connector = Callable[[str], Awaitable[BrokerClient]]
+# A pooled connection with nothing in flight this long is closed (issue 63): an open connection keeps the broker from
+# being replaced by a newer version, so a session that is not calling must not hold one. A call opens one again.
+IDLE_CLOSE_S = 60.0
 
 
 class Frontend:
     """Broker connections for one session: a small pool, so a long call does not block the others."""
 
-    def __init__(self, holder: str, connect: Connector = client.connect):
+    def __init__(self, holder: str, connect: Connector = client.connect, idle_close_s: float = IDLE_CLOSE_S):
         self.holder = holder
         self._connect = connect
         self._idle: list[BrokerClient] = []
+        self._timers: dict[BrokerClient, asyncio.TimerHandle] = {}  # a pooled connection's close after idle_close_s
+        self._closing: set[asyncio.Task] = set()
+        self.idle_close_s = idle_close_s
         self.claim_ids: list[str] = []
+
+    def _put(self, conn: BrokerClient) -> None:
+        """Back into the pool, to be closed after idle_close_s unless a call takes it first."""
+        self._idle.append(conn)
+        self._timers[conn] = asyncio.get_running_loop().call_later(self.idle_close_s, self._expire, conn)
+
+    def _take(self) -> BrokerClient:
+        conn = self._idle.pop()
+        timer = self._timers.pop(conn, None)
+        if timer is not None:
+            timer.cancel()
+        return conn
+
+    def _expire(self, conn: BrokerClient) -> None:
+        self._timers.pop(conn, None)
+        if conn in self._idle:
+            self._idle.remove(conn)
+            task = asyncio.ensure_future(conn.close())
+            self._closing.add(task)
+            task.add_done_callback(self._closing.discard)
 
     async def call(self, op: str, **args: Any) -> Any:
         pooled = bool(self._idle)
-        conn = self._idle.pop() if pooled else await self._connect(self.holder)
+        conn = self._take() if pooled else await self._connect(self.holder)
         try:
             result = await conn.call(op, **args)
         except BrokerError as e:
             if not conn.broken:  # an error answer: the connection is fine
-                self._idle.append(conn)
+                self._put(conn)
                 raise
             # A pooled connection can be stale (the broker was restarted): retry once on a fresh one,
             # but only for ops that change nothing, since the broker may have run the first request.
@@ -196,7 +223,7 @@ class Frontend:
                 return await self.call(op, **args)
             raise
         # Any other exception (cancelled, say): client.py has closed the connection; drop it.
-        self._idle.append(conn)
+        self._put(conn)
         return result
 
     async def _prune(self) -> None:
@@ -210,7 +237,9 @@ class Frontend:
 
     async def close(self) -> None:
         while self._idle:
-            await self._idle.pop().close()
+            await self._take().close()
+        if self._closing:
+            await asyncio.gather(*self._closing, return_exceptions=True)
 
     async def tool(self, op: str, max_bytes: int = LIMIT, **args: Any) -> CallToolResult:
         args = {k: v for k, v in args.items() if v is not None}

@@ -172,8 +172,9 @@ def _running(pid: int) -> bool:
     return stat.rpartition(")")[2].split()[0] != "Z"
 
 
-async def _start(holder: str) -> BrokerClient:
-    """Under the start-up lock: connect to a broker another client started, or start one."""
+@contextlib.asynccontextmanager
+async def _start_lock():
+    """The start-up lock (`broker.lock`): whoever holds it may start a broker, and nobody else may."""
     lock_fd = os.open(runtime_dir() / "broker.lock", os.O_CREAT | os.O_RDWR, 0o600)
     try:
         while True:
@@ -182,29 +183,40 @@ async def _start(holder: str) -> BrokerClient:
                 break
             except BlockingIOError:
                 await asyncio.sleep(POLL_S)
-        client = await _open(holder)
-        if client is not None:
-            return client
-        _sock_path().unlink(missing_ok=True)
-        pid = _spawn()
-        deadline = asyncio.get_running_loop().time() + START_TIMEOUT_S
-        while asyncio.get_running_loop().time() < deadline:
-            alive = _running(pid)  # before the connect: a broker that answers and then exits is not "died"
-            client = await _open(holder)
-            if client is not None:
-                with contextlib.suppress(BrokerError):
-                    await client.call("ping")
-                    return client
-                await client.close()
-            elif not alive:
-                raise BrokerError("start_failed", f"the broker exited while starting; see {state_dir() / 'broker.log'}")
-            await asyncio.sleep(POLL_S)
-        raise BrokerError(
-            "start_failed",
-            f"the broker did not start within {START_TIMEOUT_S:.0f}s; see {state_dir() / 'broker.log'}",
-        )
+        yield
     finally:
         os.close(lock_fd)
+
+
+async def _start(holder: str) -> BrokerClient:
+    """Under the start-up lock: connect to a broker another client started, or start one."""
+    async with _start_lock():
+        return await _start_locked(holder)
+
+
+async def _start_locked(holder: str) -> BrokerClient:
+    """Connect to a broker another client started, or start one. The caller holds the start-up lock."""
+    client = await _open(holder)
+    if client is not None:
+        return client
+    _sock_path().unlink(missing_ok=True)
+    pid = _spawn()
+    deadline = asyncio.get_running_loop().time() + START_TIMEOUT_S
+    while asyncio.get_running_loop().time() < deadline:
+        alive = _running(pid)  # before the connect: a broker that answers and then exits is not "died"
+        client = await _open(holder)
+        if client is not None:
+            with contextlib.suppress(BrokerError):
+                await client.call("ping")
+                return client
+            await client.close()
+        elif not alive:
+            raise BrokerError("start_failed", f"the broker exited while starting; see {state_dir() / 'broker.log'}")
+        await asyncio.sleep(POLL_S)
+    raise BrokerError(
+        "start_failed",
+        f"the broker did not start within {START_TIMEOUT_S:.0f}s; see {state_dir() / 'broker.log'}",
+    )
 
 
 async def _wait_gone() -> None:
@@ -261,17 +273,20 @@ async def connect(holder: str, spawn: bool = True) -> BrokerClient:
     if not spawn:
         return client  # without spawn a client never shuts a broker down (the CLI inspects/stops it)
     if version_tuple(__version__) > version_tuple(client.broker_version):
-        try:
-            await client.call("shutdown_if_idle")
-        except BrokerError as e:
-            if e.code != "busy":
+        # The start-up lock is held from the request to stop until our own broker answers: a client that finds no
+        # broker in between waits for it and then finds ours, so an older one cannot start its own there (issue 63).
+        async with _start_lock():
+            try:
+                await client.call("shutdown_if_idle")
+            except BrokerError as e:
+                if e.code != "busy":
+                    await client.close()
+                    raise
+                # Busy: keep using the older broker; it restarts when it is idle and someone newer connects.
+            else:
                 await client.close()
-                raise
-            # Busy: keep using the older broker; it restarts when it is idle and someone newer connects.
-        else:
-            await client.close()
-            await _wait_gone()
-            client = await _identify(await _start(holder))
+                await _wait_gone()
+                client = await _identify(await _start_locked(holder))
     if client.broker_protocol != PROTOCOL:
         await client.close()
         raise _protocol_error(client)

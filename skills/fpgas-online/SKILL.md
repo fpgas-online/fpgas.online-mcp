@@ -71,3 +71,4 @@ Typical order: boards.md, in-use.md, then ssh.md or tinytapeout.md, power.md onl
 - Reset: https://docs.fpgas.online/en/latest/user/boards/reset.html
 
 When the `fpgas-online` MCP tools are present, prefer them (claims, shared connections, power-cycling). Agents without them can see who holds a board with the CLI that comes with the package (`uvx --from fpgas-online-mcp@latest fpgas-online claims`) or in the claims directory (`$XDG_STATE_HOME/fpgas-online/claims/`, by default `~/.local/state/fpgas-online/claims/`).
+A claim's `holder_connected` (the CLI's `(not connected)` when false) says only whether its holder made a call in the last 30 minutes; it is shown, nothing decides by it, and a claim holds either way until it expires or is released.

@@ -120,34 +120,23 @@ class State:
     cycle_port: Callable = port_cycle.cycle_port
     ports_cycling: set[tuple[int, int]] = field(default_factory=set)  # (switch, port) of running cycle_port calls
     conn_claims: dict[Conn, set[str]] = field(default_factory=dict)
-    holder_conns: dict[str, set[Conn]] = field(default_factory=dict)
 
     async def check(self, board: Board, ssh, sites, claim: Claim | None, **kw):
         """The in-use check with its signals joined and wrapped once as untrusted board text."""
         v = await self.inuse_check(board, ssh, sites, claim, **kw)
         return replace(v, signals=[_wrapped_signals(v.signals)] if v.signals else [])
 
-    # --- connected holders ------------------------------------------------------------------------
+    # --- holders seen ---------------------------------------------------------------------------
 
     def seen(self, conn: Conn) -> None:
-        """Count conn for its holder (the holder is known only after the first request)."""
-        if conn.holder is None:
-            return
-        conns = self.holder_conns.setdefault(conn.holder, set())
-        if conn not in conns:
-            conns.add(conn)
-            self.claims.set_connected(conn.holder, True)
+        """A call from conn's holder (known only after its first request): `holder_connected` for RECENT_S."""
+        if conn.holder is not None:
+            self.claims.mark_seen(conn.holder)
 
     def gone(self, conn: Conn) -> None:
-        """A connection closed: the holder is disconnected when its last connection closes."""
+        """A connection closed: its own claim memory goes. The holder's mark ages out by itself: a front end closes
+        an idle connection (issue 63), which says nothing about whether the session is there."""
         self.conn_claims.pop(conn, None)
-        conns = self.holder_conns.get(conn.holder) if conn.holder else None
-        if conns is None:
-            return
-        conns.discard(conn)
-        if not conns:
-            del self.holder_conns[conn.holder]
-            self.claims.set_connected(conn.holder, False)
 
 
 # --- argument helpers -----------------------------------------------------------------------------
@@ -1126,7 +1115,7 @@ OPS = {
 
 
 def register(broker: Broker, state: State) -> None:
-    """Register every op and the connection hooks that keep `holder_connected` true."""
+    """Register every op, each marking its caller seen (`holder_connected`), and the connection hooks."""
 
     def bind(fn):
         async def handler(args: dict, conn: Conn):

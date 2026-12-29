@@ -29,8 +29,8 @@ before `allow_unoffered` as false (only a JSON `true` counts). A renewal keeps b
 Mutations hold an flock on `claims/.lock` (cross-process) and an asyncio lock.
 Naive times in a hand-edited file are read as UTC.
 Expired claims are ignored and their file removed on read. A file that cannot
-be parsed is logged (once per modification time) and ignored (never deleted). Whether a holder's front end
-is currently connected is kept in memory only, never in the file.
+be parsed is logged (once per modification time) and ignored (never deleted). Whether a holder made a call in
+the last RECENT_S (`holder_connected`, shown only: nothing acts on it) is kept in memory only, never in the file.
 """
 
 import asyncio
@@ -51,6 +51,9 @@ from .paths import _private
 from .untrusted import wrap_untrusted
 
 log = logging.getLogger(__name__)
+# How recent a holder's last call must be for `holder_connected` (issue 63: a front end closes an idle connection,
+# so an open connection no longer says a session is there).
+RECENT_S = 1800
 
 DEFAULT_MINUTES = 30
 MAX_MINUTES = 240
@@ -81,7 +84,9 @@ class Claim:
     # the hold (its text) on a board of the Pi when the claim was taken with override_reason: power_cycle cuts a
     # held board only on an override given while that very hold ran, not on one given for an in-use verdict
     held_at_claim: str | None = None
-    holder_connected: bool = False  # in memory only, not persisted
+    # the holder made a call in the last RECENT_S (in memory only, not persisted). Shown only, in the claims view and
+    # the CLI: nothing decides by it. Not "has a connection open": a front end closes an idle connection (issue 63).
+    holder_connected: bool = False
 
     @property
     def key(self) -> str:
@@ -128,7 +133,7 @@ class ClaimStore:
         self._dir = Path(dir) / "claims"
         self._clock = clock
         self._lock = asyncio.Lock()
-        self._connected: set[str] = set()
+        self._seen: dict[str, datetime] = {}  # holder -> when it last made a call
         self._holding = False  # this process holds the flock
         self._warned: set[tuple[str, int]] = set()  # (path, mtime_ns) of unreadable files already logged
 
@@ -218,7 +223,7 @@ class ClaimStore:
         if claim.expires <= self._clock():
             self._drop_expired(path, claim.claim_id)
             return None
-        return replace(claim, holder_connected=claim.holder in self._connected)
+        return replace(claim, holder_connected=self._recent(claim.holder))
 
     def _warn_once(self, path: Path, error: Exception) -> None:
         """Log an unreadable file once per version of it (the broker reads every claim about once a second)."""
@@ -270,11 +275,13 @@ class ClaimStore:
     def active_count(self) -> int:
         return len(self.all())
 
-    def set_connected(self, holder: str, connected: bool) -> None:
-        if connected:
-            self._connected.add(holder)
-        else:
-            self._connected.discard(holder)
+    def mark_seen(self, holder: str) -> None:
+        """The holder made a call now."""
+        self._seen[holder] = self._clock()
+
+    def _recent(self, holder: str) -> bool:
+        seen = self._seen.get(holder)
+        return seen is not None and self._clock() - seen < timedelta(seconds=RECENT_S)
 
     # --- mutations (serialized) -------------------------------------------
 
@@ -337,7 +344,7 @@ class ClaimStore:
                     allow_unoffered=allow_unoffered,
                     verdict_at_claim=_verdict_or_none(verdict_at_claim),
                     held_at_claim=held_at_claim,
-                    holder_connected=holder in self._connected,
+                    holder_connected=self._recent(holder),
                 )
             self._write(claim)
             return claim

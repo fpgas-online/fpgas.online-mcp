@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from fpgas_online_mcp.claims import Claim, ClaimConflict, ClaimGone, ClaimStore
+from fpgas_online_mcp.claims import RECENT_S, Claim, ClaimConflict, ClaimGone, ClaimStore
 from fpgas_online_mcp.untrusted import wrap_untrusted as W
 
 BOARD = "welland:sw1-p1"
@@ -189,17 +189,22 @@ async def test_concurrent_claims_one_conflict(store):
     assert sum(isinstance(r, ClaimConflict) for r in results) == 1
 
 
-async def test_holder_connected_in_memory(tmp_path, clock):
+async def test_holder_connected_means_a_call_in_the_last_30_minutes_in_memory(tmp_path, clock):
+    """issue 63: a front end closes an idle connection, so the mark is a recent call, never an open connection."""
     store = ClaimStore(tmp_path, clock)
-    c = await store.claim(BOARD, 30, "x", "a@h")
-    assert c.holder_connected is False  # disconnected holder still holds
-    store.set_connected("a@h", True)
+    c = await store.claim(BOARD, 120, "x", "a@h")
+    assert c.holder_connected is False  # never seen: the claim still holds
+    store.mark_seen("a@h")
     assert store.get(c.claim_id).holder_connected is True
     assert store.for_board(BOARD).holder_connected is True
-    store.set_connected("a@h", False)
+    clock.advance(seconds=RECENT_S - 1)
+    assert store.get(c.claim_id).holder_connected is True
+    clock.advance(seconds=1)
     assert store.get(c.claim_id).holder_connected is False
-    store.set_connected("a@h", True)
-    assert ClaimStore(tmp_path, clock).get(c.claim_id).holder_connected is False
+    assert store.get(c.claim_id).expires == c.expires  # the mark changes nothing of the claim
+    store.mark_seen("a@h")
+    assert store.get(c.claim_id).holder_connected is True
+    assert ClaimStore(tmp_path, clock).get(c.claim_id).holder_connected is False  # memory only
 
 
 async def test_active_count_and_all(store, clock):

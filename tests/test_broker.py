@@ -454,3 +454,77 @@ async def test_ping_never_fails_on_the_config(running, monkeypatch):
     info = await c.call("ping")
     assert info["config_file"] is None and "read-only" in info["last_activity_s"]
     await c.close()
+
+
+# --- issue 63: a broker is replaced although sessions were open ----------------------------------------------
+
+
+async def test_a_session_that_stopped_calling_no_longer_keeps_the_broker_from_being_replaced(env):
+    """A front end closes a pooled connection after idle_close_s, so a newer client can then replace the broker."""
+    from fpgas_online_mcp.mcp_server import Frontend
+
+    old = await _old_broker(env, 0)
+    fe = Frontend("s:1@h", connect=lambda h: client.connect(h, spawn=False), idle_close_s=0.2)
+    await fe.call("ping")  # the session's pooled connection to the old broker
+    kept = await client.connect("new:1@h")
+    assert kept.broker_version == "0.0.1" and not old.done()  # busy: the session's connection is open
+    await kept.close()
+    await asyncio.sleep(0.5)  # past idle_close_s: the session closed its connection
+    assert fe._idle == []
+    c = await client.connect("new:2@h")
+    assert c.broker_version == __version__ and (await c.call("ping"))["pid"] != os.getpid()
+    await asyncio.wait_for(old, timeout=5)
+    assert (await fe.call("ping"))["version"] == __version__  # the session's next call reaches the new broker
+    await fe.close()
+    await c.close()
+
+
+async def test_a_live_claim_blocks_the_replacement_with_every_connection_closed(env):
+    from fpgas_online_mcp.claims import ClaimStore
+
+    store = ClaimStore(paths.state_dir())
+    claim = await store.claim("welland:pi-sw1-p2", 30, "x", "a:1@h")
+    files = sorted((paths.state_dir() / "claims").glob("*.json"))
+    before = {f.name: f.read_bytes() for f in files}
+    as_read = store.get(claim.claim_id)
+    sock = paths.runtime_dir() / SOCK_NAME
+    broker = Broker(active_claims=store.active_count)
+    broker.version = "0.0.1"
+    old = asyncio.create_task(serve(sock, broker))
+    await _wait_for_sock(sock)
+    c = await client.connect("new:1@h")  # no other connection at all
+    assert c.broker_version == "0.0.1" and not old.done()
+    after = {f.name: f.read_bytes() for f in sorted((paths.state_dir() / "claims").glob("*.json"))}
+    assert after == before and store.get(claim.claim_id) == as_read
+    await c.close()
+    broker.stop()
+    await old
+
+
+async def test_a_client_that_finds_no_broker_during_a_replacement_finds_the_new_one(env, monkeypatch):
+    """The newer client holds the start-up lock from its request to stop until its own broker answers, so a client
+    arriving in between waits and then finds that broker: it never starts one of its own there."""
+    old = await _old_broker(env, 0)
+    spawned_by = []
+    real_spawn, real_gone = client._spawn, client._wait_gone
+
+    def spawn():
+        spawned_by.append(asyncio.current_task().get_name())
+        return real_spawn()
+
+    arrived = []
+
+    async def gone():
+        await real_gone()  # the old broker's socket is gone: a client arriving now finds no broker
+        arrived.append(asyncio.create_task(client.connect("late:1@h"), name="late"))
+        await asyncio.sleep(0.3)  # let it run as far as it can before this client starts its broker
+
+    monkeypatch.setattr(client, "_spawn", spawn)
+    monkeypatch.setattr(client, "_wait_gone", gone)
+    c = await asyncio.create_task(client.connect("new:1@h"), name="new")
+    late = await asyncio.wait_for(arrived[0], timeout=10)
+    assert spawned_by == ["new"]  # the late client started nothing
+    assert (await late.call("ping"))["pid"] == (await c.call("ping"))["pid"] != os.getpid()
+    await asyncio.wait_for(old, timeout=5)
+    await late.close()
+    await c.close()

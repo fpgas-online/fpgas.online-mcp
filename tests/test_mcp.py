@@ -605,13 +605,14 @@ async def test_release(stack):
         err(await call(c, "release_board", claim_id=claim["claim_id"]))
 
 
-async def test_holder_disconnected_after_front_end_closes(stack):
+async def test_a_holder_whose_front_end_closed_still_reads_as_seen(stack):
+    """issue 63: holder_connected is a call in the last 30 minutes, so a closed connection does not read as gone."""
     async with stack.session("gone:1@host") as c:
         ok(await call(c, "claim_board", board=WELLAND, purpose="lunch"))
     await asyncio.sleep(0.1)
     async with stack.session("other:2@host") as other:
         claim = ok(await call(other, "board_status", board=WELLAND, check_use=False))["board"]["claim"]
-    assert claim["holder"] == W("gone:1@host") and claim["holder_connected"] is False
+    assert claim["holder"] == W("gone:1@host") and claim["holder_connected"] is True
 
 
 # --- connect / run / power_cycle -----------------------------------------------------------------
@@ -1067,21 +1068,21 @@ async def test_dead_claim_ids_are_forgotten(stack):
         assert fe.claim_ids == []
 
 
-async def test_holder_connected_until_last_connection_closes(stack):
+async def test_closing_every_connection_leaves_the_holder_seen_and_the_claim_unchanged(stack):
     one = await client.connect("two:1@host", spawn=False)
     two = await client.connect("two:1@host", spawn=False)
     try:
         await one.call("claims")
         await two.call("claims")
         await one.call("claim_board", board=WELLAND, purpose="x")
-        assert stack.state.claims.for_board(WELLAND).holder_connected is True
+        before = stack.state.claims.for_board(WELLAND)
+        assert before.holder_connected is True
         await one.close()
-        await asyncio.sleep(0.1)
-        assert stack.state.claims.for_board(WELLAND).holder_connected is True
     finally:
         await two.close()
     await asyncio.sleep(0.1)
-    assert stack.state.claims.for_board(WELLAND).holder_connected is False
+    after = stack.state.claims.for_board(WELLAND)
+    assert after.holder_connected is True and after.expires == before.expires and after.claim_id == before.claim_id
 
 
 def tt_page(switch, port):
@@ -1507,3 +1508,71 @@ async def test_a_sites_error_on_the_way_to_a_board_comes_back_wrapped(stack):
         ]
     for text in texts:
         assert MARKER in text and marker_only_wrapped(text), text
+
+
+# --- issue 63: idle connections close ------------------------------------------------------------------------
+
+
+async def test_an_idle_pooled_connection_closes_and_a_call_opens_one_again(stack):
+    fe = mcp_server.Frontend("idle:1@host", connect=lambda h: client.connect(h, spawn=False), idle_close_s=0.2)
+    await fe.call("claims")
+    assert len(fe._idle) == 1 and len(stack.broker.conns) == 1
+    await asyncio.sleep(0.5)
+    assert fe._idle == [] and len(stack.broker.conns) == 0
+    await fe.call("claims")
+    assert len(fe._idle) == 1 and len(stack.broker.conns) == 1
+    await fe.close()
+
+
+async def test_a_call_in_flight_is_never_cut_by_the_idle_close(stack):
+    """A power_cycle held past idle_close_s keeps its connection; it is closed only once idle after its answer."""
+    fe = mcp_server.Frontend("long:1@host", connect=lambda h: client.connect(h, spawn=False), idle_close_s=0.2)
+    claim = await fe.call("claim_board", board=WELLAND, purpose="long")
+    stack.power.gate = asyncio.Event()
+    cycle = asyncio.create_task(fe.call("power_cycle", board=WELLAND, claim_id=claim["claim_id"]))
+    await asyncio.wait_for(stack.power.started.wait(), timeout=5)
+    await asyncio.sleep(0.6)  # three idle times with the call in flight
+    assert not cycle.done() and len(stack.broker.conns) == 1 and stack.broker.in_flight == 1
+    stack.power.gate.set()
+    assert (await cycle)["ok"] is True
+    assert len(fe._idle) == 1
+    await asyncio.sleep(0.5)
+    assert fe._idle == [] and len(stack.broker.conns) == 0
+    await fe.close()
+
+
+def test_nothing_but_the_claims_view_and_the_cli_reads_holder_connected():
+    """The mark is shown only (issue 63): no decision may read it. Every use of it in the code, by function."""
+    import ast
+
+    uses = set()
+    for f in Path(mcp_server.__file__).parent.glob("*.py"):
+        tree = ast.parse(f.read_text())
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Attribute) and node.attr == "holder_connected":
+                    uses.add((f.name, fn.name, "reads the attribute"))
+                elif isinstance(node, ast.Constant) and node.value == "holder_connected":
+                    uses.add((f.name, fn.name, "names the key"))
+                elif isinstance(node, ast.keyword) and node.arg == "holder_connected":
+                    uses.add((f.name, fn.name, "sets it"))
+    assert uses == {
+        ("ops.py", "_claim_view", "reads the attribute"),  # the claims view shows it
+        ("ops.py", "_claim_view", "names the key"),
+        ("cli.py", "_presence", "names the key"),  # the CLI's " (not connected)"
+        ("claims.py", "_load", "sets it"),
+        ("claims.py", "claim", "sets it"),
+    }, uses
+
+
+async def test_the_idle_time_starts_again_at_each_call(stack):
+    fe = mcp_server.Frontend("again:1@host", connect=lambda h: client.connect(h, spawn=False), idle_close_s=0.4)
+    await fe.call("claims")
+    first = fe._idle[0]
+    for _ in range(4):  # a call every 0.2 s for 0.8 s: twice the idle time in all, never idle for it
+        await asyncio.sleep(0.2)
+        await fe.call("claims")
+    assert fe._idle == [first] and len(stack.broker.conns) == 1  # the same connection, never closed
+    await fe.close()
