@@ -40,9 +40,12 @@ cat "$FAKE/ps_u"
 """
 
 FAKE_TMUX = r"""#!/bin/sh
-case "$1 $4" in
+case "$1 $3 $4" in
+  "list-clients #{client_pid}"*) f=self_clients ;;
   list-clients*) f=clients ;;
-  "list-panes #{pane_tty}"*) f=pane_ttys ;;
+  list-sessions*) f=sessions ;;
+  "list-panes -F #{pane_tty}"*) f=pane_ttys ;;
+  "list-panes -F #{pane_id}"*) f=self_panes ;;
   list-panes*) f=panes ;;
   *) echo "fake tmux: $*" >&2; exit 2 ;;
 esac
@@ -67,6 +70,11 @@ def run_script(
     clients: str | None = "",
     panes: str = "",
     pane_ttys: str = "",
+    self_panes: str = "",
+    sessions: str = "",
+    self_clients: str = "",
+    self_token: str | None = None,
+    self_raw: str | None = None,
     ps_a: str = "",
     ps_u: str = "",
     who: str = "",
@@ -81,6 +89,8 @@ def run_script(
     """Run the shipped script with fake tools. Times in the fake outputs are `{agoN}` templates.
 
     `pane_ttys`: what `tmux list-panes -F '#{pane_tty} #{pane_current_command} #{pane_start_command}'` prints.
+    `self_panes`, `sessions`, `self_clients`: what tmux prints for the caller's own terminal (issue 52).
+    `self_token`: given to remote_script; `self_raw`: put between the script's quotes as it is, unchecked.
     `errors`: what tmux says when `clients`, `panes` or `pane_ttys` fails. `fails`: tools (who, ss, ps_a, find,
     stat, sort, tail) that exit 1. `tty_age_s`: the age of the last key press that stat reads from pts/0."""
     now = int(time.time()) if now is None else now
@@ -91,7 +101,8 @@ def run_script(
     def fill(s: str) -> str:
         return re.sub(r"\{ago(\d+)\}", lambda m: str(now - int(m[1])), s)
 
-    files = {"panes": panes, "pane_ttys": pane_ttys, "ps_a": ps_a, "ps_u": ps_u, "who": who, "ss": ""}
+    files = {"panes": panes, "pane_ttys": pane_ttys, "self_panes": self_panes, "sessions": sessions,
+             "self_clients": self_clients, "ps_a": ps_a, "ps_u": ps_u, "who": who, "ss": ""}  # fmt: skip
     if clients is None:
         (fake / "clients.err").write_text("no server running on /tmp/tmux-1000/default\n")
         (fake / "panes.err").write_text("no server running on /tmp/tmux-1000/default\n")
@@ -145,7 +156,10 @@ exec {real_awk} "$@"
         "SSH_CONNECTION": "1.2.3.4 5555 5.6.7.8 22",
         "LC_ALL": "C",
     }
-    r = subprocess.run(["sh", "-c", inuse.remote_script()], env=env, capture_output=True, text=True, timeout=30)
+    script = inuse.remote_script(self_token=self_token)
+    if self_raw is not None:
+        script = script.replace("\nself=''\n", f"\nself='{self_raw}'\n")
+    r = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     return r.stdout
 
@@ -465,3 +479,154 @@ def test_the_summary_lines_keep_their_forms(scratch, awk):
     assert not line.startswith(("verdict:", "active:", " ")), line
     assert not any(p.match(line) for p in (*inuse._UNKNOWN_MARKERS, inuse._ACTIVE, inuse._VERDICT, inuse._CONN,
                                            inuse._TMUX_CLIENT, inuse._IDLE_WINDOW))  # fmt: skip
+
+
+# --- the caller's own terminal (issue 52) -----------------------------------------------------------
+
+NONCE = "a1B2c3D4e5F6g7H8"
+# the caller's web terminal: sshd 8000 on pts/5 started the tmux client 8001 of session default-4, whose window
+# has the pane pts/7 where the caller typed `tmux set-option -p @fo_self NONCE`. The pane is listed once per
+# session of the group
+MINE = {
+    "self_panes": f"%3|/dev/pts/7|default-4|{NONCE}\n%3|/dev/pts/7|default-4|{NONCE}\n%0|/dev/pts/1||\n",
+    "sessions": "default|default|0\ndefault-4|default|1\n",
+    "self_clients": "8001|/dev/pts/5|default-4\n",
+    "clients": "{ago5} /dev/pts/5 default-4\n",  # the caller just typed
+    "ps_u": "8000 1 500 sshd-session: pi@pts/5\n8001 8000 500 tmux new-session -t default\n",
+    "who": "pi pts/5 2026-12-29 10:00 . 8000 (10.0.0.1)\npi pts/7 2026-12-29 10:00 . 8002 (tmux(8002).%3)\n",
+}
+VISITOR = {  # a visitor in their own session default-6, on pts/9, who typed 20 s ago
+    "clients": "{ago20} /dev/pts/9 default-6\n",
+    "self_clients": "8101|/dev/pts/9|default-6\n",
+    "sessions": "default-6|default|1\n",
+    "ps_u": "8100 1 300 sshd-session: pi@pts/9\n8101 8100 300 tmux new-session -t default\n",
+    "who": "pi pts/9 2026-12-29 10:05 . 8100 (10.0.0.1)\n",
+}
+
+
+def plus(case, extra):
+    return {k: case.get(k, "") + extra.get(k, "") for k in {*case, *extra}}
+
+
+def test_without_a_nonce_the_callers_terminal_counts_as_today(scratch, awk):
+    out = run_script(scratch, awk, **MINE)
+    assert "yours" not in out and "active: tmux client, 5 s ago" in out and verdict_of(out) == "verdict: in use", out
+
+
+def test_the_callers_own_terminal_is_left_out(scratch, awk):
+    out = run_script(scratch, awk, self_token=NONCE, **MINE)
+    assert "left out as yours: tmux client /dev/pts/5 (session default-4), ssh terminal pts/5, its pane pts/7" in out
+    assert "active:" not in out and verdict_of(out) == "verdict: idle", out
+    assert inuse.parse_script_output(out)[0] == "idle"
+    args = (scratch / "fake" / "tmux_args").read_text()  # its session's key presses do not count for the windows
+    assert "#{?pane_dead,,#{?#{==:#{session_name},default-4},,#{pane_pid} #{session_activity}" in args, args
+
+
+def test_a_visitor_beside_the_caller_is_in_use(scratch, awk):
+    out = run_script(scratch, awk, self_token=NONCE, **plus(MINE, VISITOR))
+    assert "left out as yours: tmux client /dev/pts/5" in out and "active: tmux client, 20 s ago" in out, out
+    assert "active: ssh terminal, 0 s ago" in out and verdict_of(out) == "verdict: in use", out
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"self_panes": f"%3|/dev/pts/7|default-4|{NONCE}\n%5|/dev/pts/8|default-6|{NONCE}\n"}, "2 panes carry"),
+        ({"self_panes": "%3|/dev/pts/7|default-4|someoneElse12345\n"}, "0 panes carry"),
+        ({"self_panes": f"%3|/dev/pts/7||{NONCE}\n"}, "names no login session"),
+        ({"sessions": "default-4|other|1\n"}, "not in the group of default"),
+        ({"sessions": "default-4|default|1\n"}, "no session default lists the windows"),  # default was closed
+        ({"sessions": "default|other|0\ndefault-4|default|1\n"}, "no session default lists the windows"),
+        ({"self_panes": f"%3|/dev/pts/7|default|{NONCE}\n", "sessions": "default|default|1\n",
+          "self_clients": "8001|/dev/pts/5|default\n"}, "names the shared session default"),
+        ({"sessions": "default|default|0\ndefault-4|default|2\n"}, "tmux counts 2 clients attached"),
+        ({"sessions": "default|default|0\ndefault-4|default|2\n",  # a visitor switched into the caller's session
+          "self_clients": "8001|/dev/pts/5|default-4\n8101|/dev/pts/9|default-4\n"}, "has 2 clients"),
+        ({"ps_u": "8000 1 500 bash\n8001 8000 500 tmux new-session -t default\n"}, "not started by an ssh login"),
+        ({"ps_u": "8000 1 500 sshd-session: pi@pts/6\n8001 8000 500 tmux new-session -t default\n"},
+         "not on the terminal of its client"),
+        ({"self_clients": "8001|/dev/ttyAMA0|default-4\n"}, "no terminal for its client or pane"),
+    ],
+)  # fmt: skip
+def test_when_a_check_fails_nothing_is_left_out(scratch, awk, change, why):
+    out = run_script(scratch, awk, self_token=NONCE, **{**MINE, **change})
+    assert "yours: nothing left out (" in out and why in out, out
+    assert "left out as yours" not in out and verdict_of(out) == "verdict: in use", out
+
+
+def test_tmux_failing_leaves_nothing_out(scratch, awk):
+    out = run_script(scratch, awk, self_token=NONCE, **{**MINE, "self_panes": "", "sessions": "", "self_clients": ""},
+                     errors={"self_panes": DENIED, "sessions": DENIED, "self_clients": DENIED})  # fmt: skip
+    assert "yours: nothing left out (0 panes carry the nonce)" in out and verdict_of(out) == "verdict: in use", out
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["a b c d e f g h i j k", "$(touch {mark})aaaaaaaaaaaa", "abcdefgh\nijklmnopqrs", "short", "a" * 65,
+     'aaaaaaaa"bbbbbbbbbb', "aaaaaaaa\\bbbbbbbbbb", "aaaaaaaa;bbbbbbbbbb", "äöüäöüäöüäöüäöüäöü"],
+)  # fmt: skip
+def test_the_script_itself_treats_a_nonce_of_another_form_as_absent(scratch, awk, raw):
+    """Whatever a caller puts between the quotes (short of a quote, which ends them): never left out, never run."""
+    mark = scratch / "ran"
+    out = run_script(scratch, awk, self_raw=raw.replace("{mark}", str(mark)), **MINE)
+    assert "yours: nothing left out (the nonce is not of the form [A-Za-z0-9]{16,64})" in out, out
+    assert verdict_of(out) == "verdict: in use" and not mark.exists(), out
+
+
+@pytest.mark.parametrize(
+    "bad", ["'", "abcdefgh'ijklmnop", " " * 20, "$(true)aaaaaaaaaaaa", "a\n" * 9, "short", "a" * 65]
+)
+def test_remote_script_refuses_a_nonce_of_another_form(bad):
+    with pytest.raises(ValueError, match="16 to 64"):
+        inuse.remote_script(self_token=bad)
+
+
+def test_the_nonce_goes_between_the_quotes_once():
+    s = inuse.remote_script(self_token=NONCE)
+    assert s.count(f"\nself='{NONCE}'\n") == 1 and "\nself=''\n" not in s
+
+
+def test_the_new_lines_match_no_parsed_pattern(scratch, awk):
+    """fpgas.online-e2e-tests parses `verdict:`, `active:` and the five unknown markers: untouched."""
+    lines = []
+    cases = [{"self_token": NONCE, **MINE}, {"self_token": "zz" * 8, **MINE}, {"self_raw": "x", **MINE}]
+    for n, case in enumerate(cases):
+        out = run_script(scratch / str(n), awk, **case)
+        lines += [ln for ln in out.splitlines() if "yours" in ln]
+    assert len(lines) == 3, lines
+    patterns = (*inuse._UNKNOWN_MARKERS, inuse._ACTIVE, inuse._VERDICT, inuse._CONN, inuse._TMUX_CLIENT,
+                inuse._IDLE_WINDOW)  # fmt: skip
+    for line in lines:
+        assert not line.startswith(("verdict:", "active:", " ")) and not any(p.match(line) for p in patterns), line
+
+
+def test_no_single_awk_failure_with_a_nonce_hides_a_visitor(scratch):
+    """The n-th awk of the script fails, for every n, while the caller's terminal is left out: never idle."""
+    case, awk = {"self_token": NONCE, **plus(MINE, VISITOR)}, AWKS[0]
+    assert verdict_of(run_script(scratch / "0", awk, **case)) == "verdict: in use"
+    ran = len((scratch / "0/fake/awk_calls").read_text().splitlines())
+    assert ran > 8
+    for n in range(1, ran + 1):
+        out = run_script(scratch / str(n), awk, awk_fails_at=n, **case)
+        assert verdict_of(out) != "verdict: idle", (n, out)
+        assert inuse.parse_script_output(out)[0] != "idle", (n, out)
+
+
+
+def test_the_callers_terminal_is_left_out_where_who_does_not_list_it(scratch, awk):
+    """sshd's terminal for the caller's login, missing from who: the not-in-who path leaves it out too."""
+    case = {**MINE, "who": "pi pts/7 2026-12-29 10:00 . 8002 (tmux(8002).%3)\n", "ps_a": "1 sshd-session: pi@pts/5\n"}
+    assert "pts/5 (not-in-who)" in run_script(scratch / "a", awk, **case)
+    out = run_script(scratch / "b", awk, self_token=NONCE, **case)
+    assert "left out as yours" in out and "pts/5 (not-in-who)" not in out, out
+
+
+def test_a_help_shaped_pane_beside_a_person_leaves_the_person_in_use(scratch, awk):
+    """A pane shaped like the help window is left out of the ssh terminals; the person beside it still counts by
+    their own terminal, their tmux client and the program in their window."""
+    out = run_script(scratch, awk, who=HELP_WHO + PERSON_WHO, pane_ttys=HELP_PANE + "/dev/pts/2 bash -l\n",
+                     clients="{ago20} /dev/pts/0 default-2\n", panes=PANES_MINICOM % (200, 200))  # fmt: skip
+    assert "the help window (setup-pi): pts/1" in out, out
+    for signal in ("ssh terminal, 0 s ago", "tmux client, 20 s ago", "a program running in a tmux window"):
+        assert f"active: {signal}" in out, out
+    assert verdict_of(out) == "verdict: in use" and inuse.parse_script_output(out)[0] == "in use", out

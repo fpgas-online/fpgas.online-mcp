@@ -86,17 +86,32 @@ class Verdict:
 SCRIPT_WINDOW = f"win={config.DEFAULT_LAST_ACTIVITY_S};"  # the one place the script sets its window
 
 
-def remote_script(window_s: int | None = None) -> str:
+SCRIPT_SELF = "\nself=''\n"  # the one place a caller's nonce goes (issue 52), between the quotes
+SELF_TOKEN = re.compile(r"[A-Za-z0-9]{16,64}")  # the script checks the same form itself
+
+
+def remote_script(window_s: int | None = None, self_token: str | None = None) -> str:
     """The heredoc body of data/in_use.sh (the file is the whole block from in-use.md), with its
     last-activity window set to `window_s`, by default config.toml's `last_activity`. That one value
-    is every window the script has: tmux key presses, ssh terminals, ~/Uploads, sftp-server."""
+    is every window the script has: tmux key presses, ssh terminals, ~/Uploads, sftp-server.
+
+    `self_token`: the nonce a caller set on its own terminal's pane (`tmux set-option -p @fo_self <nonce>`), so
+    that the script leaves that terminal out; see the script. ValueError unless it has the form the script
+    accepts: it goes into the shell text."""
     text = resources.files("fpgas_online_mcp").joinpath("data/in_use.sh").read_text()
     start = text.index("<<'EOF'\n") + len("<<'EOF'\n")
     body = text[start : text.rindex("\nEOF") + 1]
     if body.count(SCRIPT_WINDOW) != 1:
         raise RuntimeError(f"data/in_use.sh must set {SCRIPT_WINDOW!r} exactly once")
+    if body.count(SCRIPT_SELF) != 1:
+        raise RuntimeError(f"data/in_use.sh must set {SCRIPT_SELF.strip()!r} exactly once")
     window_s = config.last_activity_s() if window_s is None else window_s
-    return body.replace(SCRIPT_WINDOW, f"win={int(window_s)};")
+    body = body.replace(SCRIPT_WINDOW, f"win={int(window_s)};")
+    if self_token is not None:
+        if not SELF_TOKEN.fullmatch(self_token):
+            raise ValueError("self_token must be 16 to 64 ASCII letters and digits")
+        body = body.replace(SCRIPT_SELF, f"\nself='{self_token}'\n")
+    return body
 
 
 def _now_iso() -> str:
