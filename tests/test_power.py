@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from fpgas_online_mcp import power
+from fpgas_online_mcp import inuse, power
 from fpgas_online_mcp.boards import Board, BoardId
 from fpgas_online_mcp.cache import Entry
 from fpgas_online_mcp.claims import Claim
@@ -134,9 +134,26 @@ def reboot_after(seconds, mid=("", "garbage")):
 TT_CLAIM = replace(CLAIM, board="tinytapeout:fpga-2", host="welland:pi-sw2-p9")
 
 
-async def run(b, sites, ssh, clock, check=idle, claim=None):
+async def run(b, sites, ssh, clock, check=idle, claim=None, own=None):
     claim = claim or (TT_CLAIM if b.site == "tinytapeout" else CLAIM)
-    return await power.power_cycle(b, claim, sites, ssh, clock=clock, sleep=clock.sleep, inuse_check=check)
+    return await power.power_cycle(
+        b, claim, sites, ssh, clock=clock, sleep=clock.sleep, inuse_check=check, own_uploads=own
+    )
+
+
+async def test_the_stated_window_reaches_the_check_and_is_in_the_steps():
+    clock = Clock()
+    sites = Sites(clock)
+    seen = {}
+
+    async def check(b, ssh, s, claim, clock=None, sleep=None, allow_unoffered=False, own_uploads=None):
+        seen["own"] = own_uploads
+        return Verdict("in use", ["board says: x"], "x")
+
+    own = inuse.OwnUploads(60.4, 75.2, at=0.0)
+    r = await run(board(), sites, Ssh(clock, sites, reboot_after(20)), clock, check, own=own)
+    assert seen["own"] is own and not r.ok
+    assert r.steps[0].startswith("your upload window as stated: 60-76 s ago (±5 s) when the call arrived"), r.steps
 
 
 async def test_welland_success_waits_for_new_boot_id_not_empty():
@@ -291,7 +308,7 @@ async def test_in_use_check_gets_claim_and_clock():
     sites = Sites(clock)
     seen = {}
 
-    async def check(b, ssh, s, claim, clock=None, sleep=None, allow_unoffered=False):
+    async def check(b, ssh, s, claim, clock=None, sleep=None, allow_unoffered=False, own_uploads=None):
         seen.update(claim=claim, clock=clock, sleep=sleep)
         return Verdict("idle", [], "x")
 
@@ -412,7 +429,7 @@ async def test_the_claims_allow_unoffered_reaches_the_check_and_every_boot_id_re
     ssh = Ssh(clock, sites, reboot_after(20))
     seen = {}
 
-    async def check(b, ssh, s, claim, clock=None, sleep=None, allow_unoffered=False):
+    async def check(b, ssh, s, claim, clock=None, sleep=None, allow_unoffered=False, own_uploads=None):
         seen["allow"] = allow_unoffered
         return Verdict("idle", [], "x")
 

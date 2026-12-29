@@ -24,7 +24,7 @@ from test_sites import FIX, Site
 from tmpdir import TEST_TMP
 
 import fpgas_online_mcp
-from fpgas_online_mcp import client, fleet, guide, mcp_server, ops, paths, port_cycle
+from fpgas_online_mcp import client, fleet, guide, inuse, mcp_server, ops, paths, port_cycle
 from fpgas_online_mcp import ssh as ssh_mod
 from fpgas_online_mcp.broker import SOCK_NAME, Broker, serve
 from fpgas_online_mcp.cache import Cache
@@ -79,6 +79,7 @@ class FakePower:
     async def __call__(self, board, claim, sites, ssh, **kw):
         self.calls.append((str(board.id), claim.claim_id))
         self.claims.append(claim)
+        self.kw = kw
         self.should_stop = kw["should_stop"]
         self.started.set()
         if self.gate is not None:
@@ -690,6 +691,62 @@ async def test_restart_passes_claim_id(stack):
     assert stack.power.calls == [(WELLAND, claim_id)]
 
 
+def ago(seconds: float) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+
+
+async def test_power_cycle_sends_your_upload_window_as_ages_and_returns_it(stack):
+    async with stack.session() as c:
+        ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
+        r = ok(await call(c, "power_cycle", board=WELLAND, own_upload={"start": ago(4), "end": ago(1)}))
+    own = stack.power.kw["own_uploads"]
+    assert isinstance(own, inuse.OwnUploads) and 1 <= own.lo_s < 3 and 4 <= own.hi_s < 6, own
+    assert r["own_upload"] == f"{round(own.lo_s)}-{round(own.hi_s)} s ago when the call arrived"
+
+
+async def test_power_cycle_without_a_window_states_none(stack):
+    async with stack.session() as c:
+        ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
+        r = ok(await call(c, "power_cycle", board=WELLAND))
+    assert stack.power.kw["own_uploads"] is None and "own_upload" not in r
+
+
+@pytest.mark.parametrize(
+    ("window", "why"),
+    [
+        ((1, 4), "end is before start"),  # (start, end), seconds ago when the test runs
+        ((4, -30), "end is in the future"),
+        ((130, 4), "at most 120 s"),
+        ((60, 50), "inside your claim"),  # the claim was taken just now
+        ({"start": "2026-12-29T10:00:00", "end": "2026-12-29T10:00:05"}, "timezone"),  # no time zone
+    ],
+)
+async def test_power_cycle_refuses_a_window_out_of_bounds(stack, window, why):
+    if isinstance(window, tuple):
+        window = {"start": ago(window[0]), "end": ago(window[1])}
+    async with stack.session() as c:
+        ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
+        text = err(await call(c, "power_cycle", board=WELLAND, own_upload=window))
+    assert why in text and stack.power.calls == [], text
+
+
+@pytest.mark.parametrize("ages", [[1], [1, 2, 3], "1,2", [1, "2"], [True, 2], [3, 1], [-1, 2]])
+async def test_the_broker_refuses_bad_window_ages(stack, ages):
+    async with stack.session() as c:
+        ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
+        fe = stack.frontends[-1]
+        with pytest.raises(client.BrokerError) as e:
+            await fe.call("power_cycle", board=WELLAND, own_upload_ages=ages, claim_ids=list(fe.claim_ids))
+    assert e.value.code == "bad_request" and stack.power.calls == []
+
+
+def test_an_older_broker_that_ignored_the_window_is_named():
+    warning = client.ignored_option("power_cycle", {"own_upload_ages": [1, 2]}, {"ok": True})
+    assert warning and "older than the own_upload option" in warning
+    assert client.ignored_option("power_cycle", {"own_upload_ages": [1, 2]}, {"ok": True, "own_upload": "x"}) is None
+    assert client.ignored_option("power_cycle", {}, {"ok": True}) is None
+
+
 async def test_power_cycle_failure_is_error(stack):
     stack.power.result = CycleResult(False, None, "not cycling: the in-use check says in use", None, ["in-use"])
     async with stack.session() as c:
@@ -899,7 +956,7 @@ def test_render_backstop_keeps_wrapper_and_json():
 
 
 async def test_power_cycle_refusal_signals_are_wrapped(stack):
-    async def check_then_refuse(board, claim, sites, ssh, inuse_check, should_stop):
+    async def check_then_refuse(board, claim, sites, ssh, inuse_check, should_stop, own_uploads=None):
         v = await inuse_check(board, ssh, sites, claim)
         return CycleResult(False, None, f"not cycling: the in-use check says {v.verdict} ({'; '.join(v.signals)})")
 

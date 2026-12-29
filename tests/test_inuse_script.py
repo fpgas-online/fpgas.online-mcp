@@ -86,6 +86,7 @@ def run_script(
     tty_age_s: int = 4000,
     awk_fails_at: int = 0,
     uploads_link: bool = False,
+    uploads_extra: tuple[int, ...] = (),
 ) -> str:
     """Run the shipped script with fake tools. Times in the fake outputs are `{agoN}` templates.
 
@@ -93,7 +94,8 @@ def run_script(
     `self_panes`, `sessions`, `self_clients`: what tmux prints for the caller's own terminal (issue 52).
     `self_token`: given to remote_script; `self_raw`: put between the script's quotes as it is, unchecked.
     `errors`: what tmux says when `clients`, `panes` or `pane_ttys` fails. `fails`: tools (who, ss, ps_a, find,
-    stat, sort, tail) that exit 1. `tty_age_s`: the age of the last key press that stat reads from pts/0."""
+    stat, sort, tail) that exit 1. `tty_age_s`: the age of the last key press that stat reads from pts/0.
+    `uploads_extra`: the ages of more files in ~/Uploads (after design.bit and the folder, at `uploads_age_s`)."""
     now = int(time.time()) if now is None else now
     fake, bin_, home = scratch / "fake", scratch / "bin", scratch / "home"
     for d in (fake, bin_, home):
@@ -147,6 +149,9 @@ exec {real_awk} "$@"
             up.symlink_to(scratch / "elsewhere")
         (scratch / "elsewhere" if uploads_link else up).mkdir()
         (up / "design.bit").write_text("x")
+        for i, age in enumerate(uploads_extra):
+            (up / f"f{i}").write_text("y")
+            os.utime(up / f"f{i}", (now - age, now - age))
         for p in (up / "design.bit", up):
             os.utime(p, (now - uploads_age_s, now - uploads_age_s))
     env = {
@@ -661,3 +666,42 @@ def test_a_help_shaped_pane_beside_a_person_leaves_the_person_in_use(scratch, aw
     for signal in ("ssh terminal, 0 s ago", "tmux client, 20 s ago", "a program running in a tmux window"):
         assert f"active: {signal}" in out, out
     assert verdict_of(out) == "verdict: in use" and inuse.parse_script_output(out)[0] == "in use", out
+
+
+
+# --- the list of recent ~/Uploads changes (issue 58) -----------------------------------------------------------
+
+
+def listed_ages(out):
+    m = re.search(r"^changes in ~/Uploads under 300 s \(s ago\): (.*)$", out, re.M)
+    return m[1] if m else None
+
+
+def test_every_change_under_the_window_is_listed_newest_first(scratch, awk):
+    out = run_script(scratch, awk, uploads_age_s=100, uploads_extra=(30, 250, 400, 4000))
+    got = listed_ages(out).split()
+    want = [30, 100, 100, 250]  # f0, design.bit and the folder, f1; f2 and f3 are older than 300 s
+    assert len(got) == len(want) and all(w <= int(g) <= w + 3 for g, w in zip(got, want, strict=True)), out
+    assert got == sorted(got, key=int) and "active: ~/Uploads change" in out
+
+
+def test_no_list_without_a_change_under_the_window(scratch, awk):
+    out = run_script(scratch, awk, uploads_age_s=1000, uploads_extra=(2000,))
+    assert listed_ages(out) is None and "newest change in ~/Uploads: 10" in out, out
+
+
+def test_a_long_list_is_cut_at_twenty_and_says_so(scratch, awk):
+    out = run_script(scratch, awk, uploads_age_s=200, uploads_extra=tuple(range(10, 35)))
+    got = listed_ages(out)
+    assert got.endswith(" and more") and len(got.removesuffix(" and more").split()) == 20, out
+    verdict, signals = inuse.parse_script_output(out, (0.0, 300.0))
+    assert verdict == "in use" and any("could not be read" in s for s in signals)
+
+
+def test_the_list_feeds_the_rule(scratch, awk):
+    """The caller's own two changes are left out; a visitor's earlier upload, minutes before, is not."""
+    mine = run_script(scratch / "a", awk, uploads_age_s=60, uploads_extra=(62,))
+    assert inuse.parse_script_output(mine, (58.0, 64.0))[0] == "idle", mine
+    both = run_script(scratch / "b", awk, uploads_age_s=60, uploads_extra=(62, 200))
+    verdict, signals = inuse.parse_script_output(both, (58.0, 64.0))
+    assert verdict == "in use" and any("outside your upload window" in s for s in signals), both

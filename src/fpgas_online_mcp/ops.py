@@ -19,6 +19,7 @@ connect, run and power_cycle use the claim's value and never an argument.
 
 import json
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -833,9 +834,26 @@ async def op_run(state: State, args: dict, conn: Conn) -> dict:
     return result
 
 
+def _own_uploads(args: dict, claim: Claim, at: float) -> inuse.OwnUploads | None:
+    """power_cycle's `own_upload_ages`: [the age of the holder's last ~/Uploads change, the age of its first], in
+    seconds when the call arrived (the front end turns the stated times into these), bounded by inuse.own_uploads."""
+    ages = args.get("own_upload_ages")
+    if ages is None:
+        return None
+    if not isinstance(ages, list) or len(ages) != 2:
+        raise BrokerError("bad_request", "own_upload_ages must be a list of two numbers")
+    claim_age = (datetime.now(UTC) - claim.started).total_seconds()
+    try:
+        return inuse.own_uploads(ages[0], ages[1], at, claim_age)
+    except ValueError as e:
+        raise BrokerError("bad_request", str(e)) from e
+
+
 async def op_power_cycle(state: State, args: dict, conn: Conn) -> dict:
+    at = time.monotonic()  # the moment the stated window's ages refer to (the check's clock)
     board = await _resolve(state, args)
     claim = _claim_for(state, board, args, conn)
+    own = _own_uploads(args, claim, at)
     await _gate(state, board, claim)
     hold = await _pi_hold(state, board, claim.host)
     if hold and not (claim.override_reason and claim.held_at_claim == hold_text(hold)):
@@ -854,8 +872,10 @@ async def op_power_cycle(state: State, args: dict, conn: Conn) -> dict:
         live = state.claims.for_board(str(board.id))
         return conn.closed() or live is None or live.claim_id != claim.claim_id
 
-    r = await state.power_cycle(board, claim, state.sites, state.ssh, inuse_check=state.check, should_stop=should_stop)
-    return {
+    r = await state.power_cycle(
+        board, claim, state.sites, state.ssh, inuse_check=state.check, should_stop=should_stop, own_uploads=own
+    )
+    out = {
         "board": str(board.id),
         "ok": r.ok,
         "message": r.message,
@@ -864,6 +884,9 @@ async def op_power_cycle(state: State, args: dict, conn: Conn) -> dict:
         "steps": r.steps,
         "as_of": _now(),
     }
+    if own is not None:  # the window as used, so a wrong one shows afterwards (and a front end knows we read it)
+        out["own_upload"] = f"{round(own.lo_s)}-{round(own.hi_s)} s ago when the call arrived"
+    return out
 
 
 async def op_cycle_port(state: State, args: dict, conn: Conn) -> dict:
