@@ -1,0 +1,305 @@
+{
+ "version": "0.0.295",
+ "parse": {
+  "inside": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60 66\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "idle",
+    [
+     "your upload window at the check: 55-70 s ago (±5 s)",
+     "left out as yours: ~/Uploads change(s) 60, 66 s ago, inside your upload window"
+    ]
+   ]
+  },
+  "earlier visitor": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60 200\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "~/Uploads change(s) 200 s ago are outside your upload window",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "younger": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 30 s ago\nchanges in ~/Uploads under 300 s (s ago): 30 60\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 30 s ago",
+     "~/Uploads change(s) 30 s ago are outside your upload window",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "slack low in": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 50 s ago\nchanges in ~/Uploads under 300 s (s ago): 50\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "idle",
+    [
+     "your upload window at the check: 55-70 s ago (±5 s)",
+     "left out as yours: ~/Uploads change(s) 50 s ago, inside your upload window"
+    ]
+   ]
+  },
+  "slack low out": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 49 s ago\nchanges in ~/Uploads under 300 s (s ago): 49\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 49 s ago",
+     "~/Uploads change(s) 49 s ago are outside your upload window",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "slack high in": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60 75\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "idle",
+    [
+     "your upload window at the check: 55-70 s ago (±5 s)",
+     "left out as yours: ~/Uploads change(s) 60, 75 s ago, inside your upload window"
+    ]
+   ]
+  },
+  "slack high out": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60 76\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "~/Uploads change(s) 76 s ago are outside your upload window",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "no list": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "the list of ~/Uploads changes could not be read, so none is taken as yours",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "question": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): ?\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "the list of ~/Uploads changes could not be read, so none is taken as yours",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "cut": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60 61 and more\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "the list of ~/Uploads changes could not be read, so none is taken as yours",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "two lists": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60\nchanges in ~/Uploads under 300 s (s ago): 60\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "the list of ~/Uploads changes could not be read, so none is taken as yours",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "disagrees": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 61\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "the list of ~/Uploads changes disagrees with the newest change, so none is taken as yours",
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "truncated": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": true,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "if that ~/Uploads change is your own upload, state its window (power_cycle's own_upload)",
+     "in-use output was truncated"
+    ]
+   ]
+  },
+  "with another signal": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60\nactive: tmux window, key press 3 s ago\nverdict: in use\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: tmux window, key press 3 s ago",
+     "your upload window at the check: 55-70 s ago (±5 s)",
+     "left out as yours: ~/Uploads change(s) 60 s ago, inside your upload window"
+    ]
+   ]
+  },
+  "idle stated": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nverdict: idle\n",
+   "own": [
+    55.0,
+    70.0
+   ],
+   "truncated": false,
+   "result": [
+    "idle",
+    [
+     "your upload window at the check: 55-70 s ago (±5 s)"
+    ]
+   ]
+  },
+  "no window": {
+   "text": "you: 1.2.3.4 port 5\ntmux: no clients (no server running)\nactive: ~/Uploads change, 60 s ago\nchanges in ~/Uploads under 300 s (s ago): 60\nverdict: in use\n",
+   "own": null,
+   "truncated": false,
+   "result": [
+    "in use",
+    [
+     "board says: ~/Uploads change, 60 s ago",
+     "if that ~/Uploads change is your own upload, state its window (power_cycle's own_upload)"
+    ]
+   ]
+  }
+ },
+ "bounds": {
+  "bool": [
+   "error",
+   "own_upload: the window's ages must be finite numbers"
+  ],
+  "negative": [
+   "error",
+   "own_upload: the window must end after it starts, and not in the future"
+  ],
+  "order": [
+   "error",
+   "own_upload: the window must end after it starts, and not in the future"
+  ],
+  "length": [
+   "error",
+   "own_upload: a window may be at most 120 s long"
+  ],
+  "claim": [
+   "error",
+   "own_upload: the window must be inside your claim (it starts before the claim did)"
+  ],
+  "nan": [
+   "error",
+   "own_upload: the window's ages must be finite numbers"
+  ],
+  "inf": [
+   "error",
+   "own_upload: the window's ages must be finite numbers"
+  ],
+  "edge length": [
+   "ok",
+   0.0,
+   120.0
+  ],
+  "edge claim": [
+   "ok",
+   500.0,
+   605.0
+  ]
+ },
+ "window_text": {
+  "[60.4, 75.2]": "60-76 s ago (±5 s)",
+  "[0.0, 0.2]": "0-1 s ago (±5 s)",
+  "[-0.5, 3.0]": "0-3 s ago (±5 s)"
+ },
+ "at_script": [
+  62.0,
+  78.5
+ ],
+ "power_steps": [
+  "your upload window as stated: 60-76 s ago (±5 s) when the call arrived; only ~/Uploads changes inside it are left out",
+  "in-use check: in use"
+ ]
+}

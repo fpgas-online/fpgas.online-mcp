@@ -86,7 +86,8 @@ def ignored_option(op: str, args: dict, result: Any) -> str | None:
     """
     if not isinstance(result, dict):
         return None
-    if op == "power_cycle" and args.get("own_upload_ages") is not None and "own_upload" not in result:
+    stated = args.get("own_upload_ages") is not None or args.get("own_upload_windows") is not None
+    if op == "power_cycle" and stated and "own_upload" not in result:
         return (
             "the running broker is older than the own_upload option and ignored it, so its in-use check used the "
             "older rule for ~/Uploads; ask the user to restart the older fpgas-online sessions"

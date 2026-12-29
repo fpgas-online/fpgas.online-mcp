@@ -1,7 +1,9 @@
 """Power cycle: success per site, unchanged boot id, empty ids mid-reboot, 429, refusals. No live calls."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -150,7 +152,7 @@ async def test_the_stated_window_reaches_the_check_and_is_in_the_steps():
         seen["own"] = own_uploads
         return Verdict("in use", ["board says: x"], "x")
 
-    own = inuse.OwnUploads(60.4, 75.2, at=0.0)
+    own = inuse.OwnUploads(((60.4, 75.2),), at=0.0)
     r = await run(board(), sites, Ssh(clock, sites, reboot_after(20)), clock, check, own=own)
     assert seen["own"] is own and not r.ok
     assert r.steps[0].startswith("your upload window as stated: 60-76 s ago (±5 s) when the call arrived"), r.steps
@@ -831,3 +833,23 @@ async def test_the_sites_words_in_a_refusal_come_back_wrapped():
     sites = PageDown(clock)
     r = await run(board("tinytapeout", "fpga-2"), sites, Ssh(clock, sites, lambda n, t: OLD), clock)
     assert r.message == f"not cycling: {W(MARKER)}" and not sites.calls
+
+
+async def test_the_published_one_window_step_is_kept_and_several_are_numbered():
+    """One window: the step as 0.0.295 published it (tests/data/one_window_0.0.295.json, recorded from that package)."""
+    recorded = json.loads((Path(__file__).parent / "data" / "one_window_0.0.295.json").read_text())
+    clock = Clock()
+    sites = Sites(clock)
+
+    async def in_use(b, ssh, s, claim, clock=None, sleep=None, allow_unoffered=False, own_uploads=None):
+        return Verdict("in use", ["board says: x"], "x")
+
+    one = inuse.OwnUploads(((60.4, 75.2),), at=0.0)
+    r = await run(board(), sites, Ssh(clock, sites, reboot_after(20)), clock, in_use, own=one)
+    assert r.steps[0] == recorded["power_steps"][0]
+    several = inuse.OwnUploads(((200.0, 203.0), (160.0, 161.0)), at=0.0)
+    r = await run(board(), sites, Ssh(clock, sites, reboot_after(20)), clock, in_use, own=several)
+    assert r.steps[0] == (
+        "your upload windows as stated: 1: 200-203 s ago (±5 s); 2: 160-161 s ago (±5 s) when the call arrived; only "
+        "~/Uploads changes inside one of them are left out"
+    )

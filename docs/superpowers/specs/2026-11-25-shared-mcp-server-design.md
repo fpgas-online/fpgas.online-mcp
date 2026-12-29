@@ -227,7 +227,10 @@ Since 2026-12-29 (fpgas.online-mcp issue 58) `~/Uploads` changes are no longer d
 claim: the check counts every `~/Uploads` change except those a caller states as its own
 (`power_cycle`'s `own_upload`, a window inside the claim of at most 120 s), and only when every
 change the script lists falls inside that window, 5 s either side. The Tiny Tapeout discount
-above is unchanged.
+above is unchanged. Since issue 61 a caller states one window per change (up to 4, oldest first,
+not overlapping, together covering no more than one window can: 120 s, with 10 s counted for each
+window after the first); a listed change must fall inside one of them. One window is the rule of
+issue 58 unchanged.
 
 ### Packaging
 

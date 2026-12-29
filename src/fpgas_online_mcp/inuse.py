@@ -4,8 +4,9 @@ rule. Verdicts: idle, in use, unknown ("unknown" is never "idle").
 
 Two checks combine as: in use if either says so, else unknown if either says so, else idle.
 
-A caller's own ~/Uploads changes are left out only when it states them (issue 58): `OwnUploads`, the
-window from its upload's start to its end, checked against every change the script lists. On Tiny
+A caller's own ~/Uploads changes are left out only when it states them (issue 58): `OwnUploads`, one
+window per change (issue 61), each from the change's start to its end, checked against every change the
+script lists: each listed change must fall inside one of them. On Tiny
 Tapeout the claim holder's `waiting` / `left: ...` after an idle state at claim time (`loaded` or
 `left: ...`) is discounted. Every other signal still counts.
 """
@@ -61,6 +62,10 @@ UPLOADS_SLACK_S = 5
 # whose upload took longer states a window that is too short, and its own change then reads in use (the safe side). A
 # longer maximum would let one statement cover others' changes.
 MAX_OWN_WINDOW_S = 120
+# The most windows a caller may state, one per change: an upload and its later delete are two; a second upload after a
+# failed load, and its delete, make four. Together they may cover no more seconds than one window could (the slack of
+# each window after the first counted in): several windows never cover more than one stated window can.
+MAX_OWN_WINDOWS = 4
 OWN_UPLOADS_HINT = "if that ~/Uploads change is your own upload, state its window (power_cycle's own_upload)"
 
 _ACTIVE = re.compile(r"^active: (.*)$")
@@ -177,24 +182,48 @@ def _other_addresses(lines: list[str]) -> list[str]:
     return seen
 
 
+Window = tuple[float, float]
+
+
 @dataclass(frozen=True)
 class OwnUploads:
-    """A caller's own changes to ~/Uploads, as it states them: the ages its last change (`lo_s`, the end of its
-    upload, or a delete) and its first (`hi_s`, the upload's start) had when the request arrived, on the caller's
-    clock, and `at`, that moment on the checking process's monotonic clock."""
+    """A caller's own changes to ~/Uploads, as it states them: one window per change, oldest first, each the ages the
+    change's end (`lo`, the end of an upload, or a delete) and its start (`hi`) had when the request arrived, on the
+    caller's clock; and `at`, that moment on the checking process's monotonic clock."""
 
-    lo_s: float
-    hi_s: float
+    windows: tuple[Window, ...]
     at: float
 
-    def at_script(self, sent: float, received: float) -> tuple[float, float]:
-        """The window when the script read its clock, somewhere between sending it and its answer."""
-        return self.lo_s + (sent - self.at), self.hi_s + (received - self.at)
+    def at_script(self, sent: float, received: float) -> tuple[Window, ...]:
+        """The windows when the script read its clock, somewhere between sending it and its answer."""
+        return tuple((lo + (sent - self.at), hi + (received - self.at)) for lo, hi in self.windows)
 
 
-def own_uploads(lo_s, hi_s, at: float, claim_age_s: float) -> OwnUploads:
-    """OwnUploads after its bounds: numbers, 0 <= lo <= hi, at most MAX_OWN_WINDOW_S long, and inside the claim
-    (its start no older than the claim, give or take UPLOADS_SLACK_S). ValueError otherwise."""
+def own_uploads(windows, at: float, claim_age_s: float) -> OwnUploads:
+    """OwnUploads after its bounds: 1 to MAX_OWN_WINDOWS windows, each as _one_window bounds it; oldest first and not
+    overlapping; and together covering at most MAX_OWN_WINDOW_S, with 2 * UPLOADS_SLACK_S counted for each window
+    after the first. ValueError otherwise."""
+    if not isinstance(windows, list | tuple) or not 1 <= len(windows) <= MAX_OWN_WINDOWS:
+        raise ValueError(f"own_upload: state 1 to {MAX_OWN_WINDOWS} windows, one per change")
+    for w in windows:
+        if not isinstance(w, list | tuple) or len(w) != 2:
+            raise ValueError("own_upload: each window is two ages, its end's and its start's")
+    out = tuple(_one_window(lo_s, hi_s, claim_age_s) for lo_s, hi_s in windows)
+    for (older_lo, _), (_, newer_hi) in zip(out, out[1:], strict=False):
+        if newer_hi > older_lo:
+            raise ValueError("own_upload: the windows must be oldest first and must not overlap")
+    cover = sum(hi - lo for lo, hi in out) + 2 * UPLOADS_SLACK_S * (len(out) - 1)
+    if len(out) > 1 and cover > MAX_OWN_WINDOW_S:
+        raise ValueError(
+            f"own_upload: the windows together may cover at most {MAX_OWN_WINDOW_S} s, counting "
+            f"{2 * UPLOADS_SLACK_S} s for each window after the first"
+        )
+    return OwnUploads(out, at)
+
+
+def _one_window(lo_s, hi_s, claim_age_s: float) -> Window:
+    """One window after its bounds: numbers, 0 <= lo <= hi, at most MAX_OWN_WINDOW_S long, and inside the claim (its
+    start no older than the claim, give or take UPLOADS_SLACK_S). ValueError otherwise."""
     for v in (lo_s, hi_s):
         if isinstance(v, bool) or not isinstance(v, int | float) or v != v or v in (float("inf"), float("-inf")):
             raise ValueError("own_upload: the window's ages must be finite numbers")
@@ -204,7 +233,7 @@ def own_uploads(lo_s, hi_s, at: float, claim_age_s: float) -> OwnUploads:
         raise ValueError(f"own_upload: a window may be at most {MAX_OWN_WINDOW_S} s long")
     if hi_s > claim_age_s + UPLOADS_SLACK_S:
         raise ValueError("own_upload: the window must be inside your claim (it starts before the claim did)")
-    return OwnUploads(float(lo_s), float(hi_s), at)
+    return float(lo_s), float(hi_s)
 
 
 def _window_text(window: tuple[float, float]) -> str:
@@ -212,27 +241,55 @@ def _window_text(window: tuple[float, float]) -> str:
     return f"{max(0, int(lo))}-{int(hi + 0.999)} s ago (±{UPLOADS_SLACK_S} s)"
 
 
-def _own_uploads_rule(lines: list[str], newest: int, window: tuple[float, float]) -> tuple[bool, str]:
-    """Whether every ~/Uploads change the script lists is inside the caller's window, and what to say. Any doubt
-    (no list, `?`, a cut list, a list whose newest is not the newest change) is not."""
+def windows_text(windows: tuple[Window, ...]) -> str:
+    """One window as _window_text gives it (the text since issue 58); several numbered from the oldest."""
+    if len(windows) == 1:
+        return _window_text(windows[0])
+    return "; ".join(f"{i}: {_window_text(w)}" for i, w in enumerate(windows, 1))
+
+
+def _as_windows(own) -> tuple[Window, ...]:
+    """A caller's windows: one (lo, hi) pair, as before issue 61, or a sequence of them."""
+    if isinstance(own[0], int | float):
+        return ((own[0], own[1]),)
+    return tuple((w[0], w[1]) for w in own)
+
+
+def _own_uploads_rule(lines: list[str], newest: int, windows) -> tuple[bool, str]:
+    """Whether every ~/Uploads change the script lists is inside one of the caller's windows (one pair, or several),
+    and what to say. Any doubt (no list, `?`, a cut list, a list whose newest is not the newest change) is not."""
+    windows = _as_windows(windows)
     found = [m for ln in lines if (m := _UPLOADS_LIST.match(ln.strip()))]
     if len(found) != 1:
         return False, "the list of ~/Uploads changes could not be read, so none is taken as yours"
     ages = [int(a) for a in found[0][1].split()]
     if min(ages) != newest:
         return False, "the list of ~/Uploads changes disagrees with the newest change, so none is taken as yours"
-    lo, hi = window[0] - UPLOADS_SLACK_S, window[1] + UPLOADS_SLACK_S
-    outside = [a for a in ages if not lo <= a <= hi]
+    inside = {a: _which_window(a, windows) for a in ages}
+    outside = [a for a in ages if inside[a] is None]
+    if len(windows) > 1 and outside:
+        return False, f"~/Uploads change(s) {', '.join(map(str, outside))} s ago are outside your upload windows"
+    if len(windows) > 1:
+        each = ", ".join(f"{a} s ago: window {inside[a]}" for a in ages)
+        return True, f"left out as yours: ~/Uploads change(s) {each}, each inside one of your upload windows"
     if outside:
         return False, f"~/Uploads change(s) {', '.join(map(str, outside))} s ago are outside your upload window"
     return True, f"left out as yours: ~/Uploads change(s) {', '.join(map(str, ages))} s ago, inside your upload window"
 
 
-def parse_script_output(
-    text: str, own: tuple[float, float] | None = None, truncated: bool = False
-) -> tuple[str, list[str]]:
-    """Read the script's output. `own`: the caller's own upload window, as ages when the script read its clock
-    (OwnUploads.at_script); a ~/Uploads change is left out only when every change the script lists is inside it.
+def _which_window(age: int, windows: tuple[Window, ...]) -> int | None:
+    """The number (from 1, the oldest) of the first window, widened by UPLOADS_SLACK_S each side, that holds `age`."""
+    for i, window in enumerate(windows, 1):
+        lo, hi = window[0] - UPLOADS_SLACK_S, window[1] + UPLOADS_SLACK_S
+        if lo <= age <= hi:
+            return i
+    return None
+
+
+def parse_script_output(text: str, own=None, truncated: bool = False) -> tuple[str, list[str]]:
+    """Read the script's output. `own`: the caller's own upload windows, as ages when the script read its clock
+    (OwnUploads.at_script), or one (lo, hi) pair; a ~/Uploads change is left out only when every change the script
+    lists is inside one of them.
 
     Truncated output is never idle: a script "in use" stays "in use" (nothing left out), anything else is unknown.
     """
@@ -244,7 +301,11 @@ def parse_script_output(
         own = None
     active, notes, left_out = [], [], False
     if own is not None:
-        notes.append(f"your upload window at the check: {_window_text(own)}")
+        own = _as_windows(own)
+    if own is not None and len(own) > 1:
+        notes.append(f"your upload windows at the check: {windows_text(own)}")
+    elif own is not None:
+        notes.append(f"your upload window at the check: {_window_text(own[0])}")
     for ln in lines:
         m = _ACTIVE.match(ln.strip())
         if not m:

@@ -65,20 +65,22 @@ ClaimArg = Annotated[
 
 
 class UploadWindow(BaseModel):
-    """Your own last upload to (or delete in) ~/Uploads on this board's host, as times on your clock."""
+    """One of your own changes to ~/Uploads on this board's host (an upload, or a delete), as times on your clock."""
 
     start: AwareDatetime = Field(description="When your upload began (a delete: its time), with its time zone")
     end: AwareDatetime = Field(description="When it ended (a delete: the same time), with its time zone")
 
 
 OwnUploadArg = Annotated[
-    UploadWindow | None,
+    UploadWindow | list[UploadWindow] | None,
     Field(
         description="Only when your own upload or delete in ~/Uploads is recent (inside the check's last-activity "
         "window, 5 minutes by default): its start and end "
-        "(take `date -Is` before and after). The in-use check then leaves out the ~/Uploads changes inside that "
-        "window, and only those; any other recent change still reads in use. Inside your claim, at most "
-        "120 s long."
+        "(take `date -Is` before and after). Several changes (an upload, then a delete): a list of up to 4 "
+        "windows, one per change, oldest first, not overlapping. The in-use check then leaves out the ~/Uploads "
+        "changes inside those windows, and only those; any other recent change still reads in use. Inside your "
+        "claim; one window at most 120 s long, several together at most 120 s counting 10 s for each after the "
+        "first."
     ),
 ]
 
@@ -341,13 +343,21 @@ def build_server(fe: Frontend) -> MCPServer:
     async def power_cycle(
         board: BoardArg, claim_id: ClaimArg = None, own_upload: OwnUploadArg = None
     ) -> CallToolResult:
-        ages = None
+        ages = windows = None
         if own_upload is not None:
+            stated = own_upload if isinstance(own_upload, list) else [own_upload]
+            if not stated:
+                return _result("own_upload: an empty list states no window; leave own_upload out", is_error=True)
+            now = datetime.now(UTC)
             try:
-                ages = own_upload_ages(own_upload, datetime.now(UTC))
+                pairs = [own_upload_ages(w, now) for w in stated]
             except ValueError as e:
                 return _result(str(e), is_error=True)
-        return await fe.tool("power_cycle", board=board, claim_id=claim_id, own_upload_ages=ages)
+            # one window goes as since issue 58, so a broker of then still reads it; several need issue 61's key
+            ages, windows = (pairs[0], None) if len(pairs) == 1 else (None, pairs)
+        return await fe.tool(
+            "power_cycle", board=board, claim_id=claim_id, own_upload_ages=ages, own_upload_windows=windows
+        )
 
     async def cycle_port(
         switch: Annotated[int, Field(ge=1, description="The switch's number (switch_ports)")],
