@@ -40,9 +40,10 @@ cat "$FAKE/ps_u"
 """
 
 FAKE_TMUX = r"""#!/bin/sh
-case "$1" in
-  list-clients) f=clients ;;
-  list-panes) f=panes ;;
+case "$1 $4" in
+  list-clients*) f=clients ;;
+  "list-panes #{pane_tty}"*) f=pane_ttys ;;
+  list-panes*) f=panes ;;
   *) echo "fake tmux: $*" >&2; exit 2 ;;
 esac
 if [ -f "$FAKE/$f.err" ]; then cat "$FAKE/$f.err" >&2; exit 1; fi
@@ -65,6 +66,7 @@ def run_script(
     *,
     clients: str | None = "",
     panes: str = "",
+    pane_ttys: str = "",
     ps_a: str = "",
     ps_u: str = "",
     who: str = "",
@@ -78,7 +80,8 @@ def run_script(
 ) -> str:
     """Run the shipped script with fake tools. Times in the fake outputs are `{agoN}` templates.
 
-    `errors`: what tmux says when `clients` or `panes` fails. `fails`: tools (who, ss, ps_a, find,
+    `pane_ttys`: what `tmux list-panes -F '#{pane_tty} #{pane_current_command} #{pane_start_command}'` prints.
+    `errors`: what tmux says when `clients`, `panes` or `pane_ttys` fails. `fails`: tools (who, ss, ps_a, find,
     stat, sort, tail) that exit 1. `tty_age_s`: the age of the last key press that stat reads from pts/0."""
     now = int(time.time()) if now is None else now
     fake, bin_, home = scratch / "fake", scratch / "bin", scratch / "home"
@@ -88,10 +91,11 @@ def run_script(
     def fill(s: str) -> str:
         return re.sub(r"\{ago(\d+)\}", lambda m: str(now - int(m[1])), s)
 
-    files = {"panes": panes, "ps_a": ps_a, "ps_u": ps_u, "who": who, "ss": ""}
+    files = {"panes": panes, "pane_ttys": pane_ttys, "ps_a": ps_a, "ps_u": ps_u, "who": who, "ss": ""}
     if clients is None:
         (fake / "clients.err").write_text("no server running on /tmp/tmux-1000/default\n")
         (fake / "panes.err").write_text("no server running on /tmp/tmux-1000/default\n")
+        (fake / "pane_ttys.err").write_text("no server running on /tmp/tmux-1000/default\n")
     else:
         files["clients"] = clients
     for name, text in files.items():
@@ -402,3 +406,62 @@ def test_sftp_server_counts_for_5_minutes(scratch, awk, age, counted):
     other = f"7000 1 90000 sshd-session: pi@notty\n7001 7000 {age} /usr/lib/openssh/sftp-server\n"
     out = run_script(scratch, awk, ps_u=other)
     assert ("running for another login" in out and "active:" in out) == counted, out
+
+
+# --- the help window's pane (issue 36): tmux records each pane in utmp ------------------------------
+
+HELP_START = "cat '/usr/share/fpgas-online-setup-pi/tmux-help'; exec tail -f /dev/null"
+HELP_PANE = f"/dev/pts/1 tail {HELP_START}\n"
+HELP_WHO = "pi       pts/1        2026-12-29 10:00   .          1868 (tmux(1868).%0)\n"  # made at the first login
+PERSON_WHO = "pi       pts/0        2026-12-29 10:00   .          4321 (9.9.9.9)\n"  # a login's own terminal
+
+
+def test_the_help_pane_alone_after_a_boot_is_idle(scratch, awk):
+    """A just-booted Pi after its first login has gone: only the help window's pane, created seconds ago."""
+    out = run_script(scratch, awk, who=HELP_WHO, pane_ttys=HELP_PANE, panes="1870 {ago60} tail\n")
+    assert "left out of ssh terminals, the help window (setup-pi): pts/1 (tmux(1868).%0)" in out, out
+    assert "active: ssh terminal" not in out and verdict_of(out) == "verdict: idle", out
+    assert inuse.parse_script_output(out) == ("idle", [])
+
+
+def test_a_person_beside_the_help_pane_is_still_in_use(scratch, awk):
+    """A person's terminal that is not a pane, while the help pane exists: the pane is left out, the person counts."""
+    out = run_script(scratch, awk, who=HELP_WHO + PERSON_WHO, pane_ttys=HELP_PANE + "/dev/pts/2 bash -l\n")
+    assert "the help window (setup-pi): pts/1" in out and "  pts/0 (9.9.9.9) idle >= 0 s" in out, out
+    assert "active: ssh terminal, 0 s ago" in out and verdict_of(out) == "verdict: in use", out
+    verdict, signals = inuse.parse_script_output(out)
+    assert verdict == "in use" and "board says: ssh terminal, 0 s ago" in signals
+
+
+@pytest.mark.parametrize(
+    "pane_ttys",
+    [
+        "/dev/pts/1 bash -l\n",  # a person's own window (a pane typed into, perhaps by tmux send-keys)
+        f"/dev/pts/1 bash {HELP_START}\n",  # the help window respawned as a shell
+        "/dev/pts/1 tail tail -f /var/log/syslog\n",  # a tail somebody started
+        "/dev/pts/1 tail tail -f /usr/share/fpgas-online-setup-pi/tmux-help\n",  # somebody's tail of the help file
+        f"/dev/pts/7 tail {HELP_START}\n",  # the help pane is another terminal: pts/1 only claims to be tmux's
+        "",  # tmux lists no pane
+    ],
+)  # fmt: skip
+def test_a_terminal_that_is_not_the_help_pane_still_counts(scratch, awk, pane_ttys):
+    out = run_script(scratch, awk, who=HELP_WHO, pane_ttys=pane_ttys)
+    assert "the help window" not in out and "active: ssh terminal, 0 s ago" in out, out
+    assert verdict_of(out) == "verdict: in use", out
+
+
+@pytest.mark.parametrize("error", [DENIED, "server exited unexpectedly\n"])
+def test_when_tmux_cannot_list_its_panes_nothing_is_left_out(scratch, awk, error):
+    out = run_script(scratch, awk, who=HELP_WHO, errors={"pane_ttys": error})
+    assert "the help window" not in out and "active: ssh terminal, 0 s ago" in out, out
+    assert verdict_of(out) == "verdict: in use", out
+
+
+def test_the_summary_lines_keep_their_forms(scratch, awk):
+    """What fpgas.online-e2e-tests parses: `verdict:`, `active:` and the five unknown markers. The new line starts
+    with none of them, and no marker or parsed pattern matches it."""
+    out = run_script(scratch, awk, who=HELP_WHO, pane_ttys=HELP_PANE)
+    (line,) = [ln for ln in out.splitlines() if "help window" in ln]
+    assert not line.startswith(("verdict:", "active:", " ")), line
+    assert not any(p.match(line) for p in (*inuse._UNKNOWN_MARKERS, inuse._ACTIVE, inuse._VERDICT, inuse._CONN,
+                                           inuse._TMUX_CLIENT, inuse._IDLE_WINDOW))  # fmt: skip

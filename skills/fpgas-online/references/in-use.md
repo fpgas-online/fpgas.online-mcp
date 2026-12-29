@@ -107,13 +107,30 @@ printf 'tmux windows running a program, idle (no key press for %s s):\n' "$win"
 # terminal logins: find the pts/N field, then the idle field (the last one that looks like
 # `.`, `old`, H:MM or `?`, which is who's own "not known"; the login time is earlier on the line)
 wu=$(who -u) || cannot "ssh terminals (who failed)"
+# tmux records each of its panes as a login too (who: `pts/1 ... (tmux(1868).%0)`). The help window that
+# setup-pi's login makes after a boot (a pane started as `cat .../fpgas-online-setup-pi/tmux-help; exec tail
+# -f /dev/null`, never typed into) would read as a terminal used at that login. A terminal that tmux itself
+# lists as that pane, still running its tail, is left out; the host text alone proves nothing, and every
+# other pane stays: a pane typed into by `tmux send-keys` has no client of its own. When tmux cannot list
+# its panes nothing is left out
+pt=$(tmux list-panes -a -F '#{pane_tty} #{pane_current_command} #{pane_start_command}' 2>&1) || pt=
+# one awk program for both lists (mode kept: the who lines that stay; mode left: the panes left out)
+hp='!rest { if ($0 == "---") { rest=1; next }
+          if ($1 ~ /^\/dev\/pts\/[0-9]+$/ && $2 == "tail" && index($0, "/usr/share/fpgas-online-setup-pi/tmux-help") &&
+              index($0, "exec tail -f /dev/null")) pane[substr($1, 6)]=1
+          next }
+  { for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break; out=(k<=NF && ($k in pane))
+    if (mode == "kept" && !out) print; if (mode == "left" && out) printf " %s %s", $k, $NF }'
+kept=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=kept "$hp") || { cannot "ssh terminals (awk failed)"; kept=$wu; }
+left=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=left "$hp") || cannot "ssh terminals (awk failed)"
+[ -n "$left" ] && printf 'left out of ssh terminals, the help window (setup-pi):%s\n' "$left"
 # sshd names the terminals of each login (`sshd-session: pi@pts/0`). For one that who does not list, the
 # terminal's access time says when somebody last typed there, as it does for who
 lost=$(printf '%s\n---\n%s\n' "$wu" "$all" | awk '
   !rest { if ($0 == "---") rest=1; for (k=1; k<=NF; k++) if ($k ~ /^pts\//) seen[$k]=1; next }
   $2 ~ /^sshd(-session)?:$/ && $3 ~ /@pts\// { s=$3; sub(/^[^@]*@/,"",s); n=split(s,a,",")
     for (k=1; k<=n; k++) if (!(a[k] in seen)) print a[k] }') || cannot "ssh terminals (awk failed)"
-w=$(printf '%s\n' "$wu" | awk '{ for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break
+w=$(printf '%s\n' "$kept" | awk '{ for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break
   if (k>NF) next
   for (j=NF; j>k; j--) if ($j ~ /^(\.|\?|old|[0-9]+:[0-9]+)$/) break
   if (j<=k || $j == "?") { print "? " $k " " $NF; next }
@@ -202,7 +219,10 @@ It reuses your master connection from ssh.md (the first call opens it). It print
   to the minute; `old` counts as 999999 s; the script finds the idle field by its shape, so a
   different column layout is tolerated). A terminal that sshd has and `who` does not list
   shows `(not-in-who)`, with the idle time of the terminal itself. This covers a terminal
-  that is not in tmux.
+  that is not in tmux. tmux records its panes in `who` too; the pane of the help window that
+  setup-pi makes after a boot (tmux lists it as that pane, still running its `tail`) is never typed
+  into, so it is left out and named on a line `left out of ssh terminals, the help window
+  (setup-pi):`. Every other pane stays.
 - `newest change in ~/Uploads` is the age of the newest file, directory or deletion there
   (someone copying files or building).
 - `commands running for other logins` lists processes started by another ssh login than
