@@ -14,7 +14,9 @@ from fpgas_online_mcp.boards import (
     Board,
     BoardId,
     carries_tt,
+    has_tt_board,
     inventory,
+    is_tt_type,
     not_offered,
     offered_note,
     port_facts,
@@ -22,6 +24,7 @@ from fpgas_online_mcp.boards import (
     ssh_port,
     switch_port,
     tt_host,
+    tt_serials_on,
     tt_switch_port,
     unoffered_refusal,
     welland_entry,
@@ -395,6 +398,39 @@ def test_a_type_the_tools_do_not_know_may_be_a_tiny_tapeout_boards():
     b = Board(BoardId("welland", "pi-sw1-p2"), "welland", "pi-sw1-p2", f"Fomu, {W('TT FPGA v2')}", "operational",
               True, None, None, None, "2026-11-26T12:00:00Z", False)  # fmt: skip
     assert carries_tt(b) and not carries_tt(replace(b, type="Fomu, Arty A7"))
+
+
+@pytest.mark.parametrize(
+    ("kind", "has", "may"),
+    [
+        ("TT chip", True, True),
+        ("Fomu, TT board, not identified", True, True),
+        ("Fomu, Arty A7", False, False),
+        (W("Mystery widget"), False, True),
+        (W("Mystery, TT FPGA in its words"), False, True),  # a comma inside a wrapped type makes no part of it a type
+        (f"{W('Mystery')}, TT FPGA", True, True),
+    ],
+)
+def test_the_advice_follows_the_registrys_own_types_and_the_in_use_check_stays_cautious(kind, has, may):
+    b = Board(BoardId("welland", "pi-sw1-p2"), "welland", "pi-sw1-p2", kind, "attention",
+              True, None, None, None, "2026-11-26T12:00:00Z", False)  # fmt: skip
+    assert (has_tt_board(b), carries_tt(b)) == (has, may)
+    assert ("Tiny Tapeout" in not_offered(b)) is has
+
+
+@pytest.mark.parametrize(("value", "tt"), [("TT chip", True), (" TT FPGA", True), ("Fomu", False), (None, False)])
+def test_one_tiny_tapeout_type_test(value, tt):
+    assert is_tt_type(value) is tt
+
+
+async def test_tt_serials_on_reads_a_type_with_spaces_as_the_board_does(client, site):  # noqa: F811
+    registry = json.loads((FIX / "welland_registry.json").read_text())
+    for m in registry["machines"]:
+        for b in m.get("boards") or []:
+            if b.get("type") == "TT chip":
+                b["type"] = " TT chip"
+    site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+    assert await tt_serials_on(client, "pi-sw2-p11") == ["ab2a48a7ee008dd9"]
 
 
 async def test_an_unknown_site_is_echoed_wrapped(client):  # noqa: F811
