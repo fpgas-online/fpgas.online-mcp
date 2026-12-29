@@ -1,6 +1,8 @@
 """In-use check: script parity, verdict parsing, the Tiny Tapeout rule, holder discount, failures."""
 
 import asyncio
+import json
+import math
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -189,7 +191,7 @@ def listed(*ages):
 
 def own(lo, hi):
     """A stated window whose ages hold at the script: the check's clock below never moves."""
-    return inuse.OwnUploads(lo, hi, at=100.0)
+    return inuse.OwnUploads(((lo, hi),), at=100.0)
 
 
 async def check_own(out, window=None, c=None, **kw):
@@ -293,16 +295,16 @@ async def test_the_window_is_stated_when_nothing_is_left_out():
 
 async def test_the_window_moves_with_the_time_until_the_script_ran():
     """The window's ages are at the request; the script read its clock between sending and its answer."""
-    assert inuse.OwnUploads(10, 20, at=0.0).at_script(3.0, 7.0) == (13.0, 27.0)
+    assert inuse.OwnUploads(((10, 20),), at=0.0).at_script(3.0, 7.0) == ((13.0, 27.0),)
     times = iter([100.0, 104.0])  # sent, received
     out = script_out("in use", UP.format(newest=29), listed(29))
     v = await inuse.check(board(), FakeSsh(out), None, None, clock=lambda: next(times),
-                          own_uploads=inuse.OwnUploads(10, 20, at=100.0))  # fmt: skip
+                          own_uploads=inuse.OwnUploads(((10, 20),), at=100.0))  # fmt: skip
     assert v.verdict == "idle", v.signals  # 29 <= 20 + 4 + 5
     times = iter([100.0, 104.0])
     out = script_out("in use", UP.format(newest=30), listed(30))
     v = await inuse.check(board(), FakeSsh(out), None, None, clock=lambda: next(times),
-                          own_uploads=inuse.OwnUploads(10, 20, at=100.0))  # fmt: skip
+                          own_uploads=inuse.OwnUploads(((10, 20),), at=100.0))  # fmt: skip
     assert v.verdict == "in use"
 
 
@@ -321,12 +323,12 @@ async def test_the_window_moves_with_the_time_until_the_script_ran():
 )
 def test_a_window_out_of_bounds_is_refused(lo, hi, claim_age, why):
     with pytest.raises(ValueError, match=why):
-        inuse.own_uploads(lo, hi, 0.0, claim_age)
+        inuse.own_uploads([(lo, hi)], 0.0, claim_age)
 
 
 def test_a_window_at_its_bounds_is_taken():
-    assert inuse.own_uploads(0, 120, 7.0, 600) == inuse.OwnUploads(0.0, 120.0, 7.0)
-    assert inuse.own_uploads(500, 605, 7.0, 600).hi_s == 605.0
+    assert inuse.own_uploads([(0, 120)], 7.0, 600) == inuse.OwnUploads(((0.0, 120.0),), 7.0)
+    assert inuse.own_uploads([(500, 605)], 7.0, 600).windows == ((500.0, 605.0),)
 
 
 async def test_idle_lists_other_connections_and_in_use_lists_tmux_client():
@@ -576,7 +578,7 @@ async def test_tt_board_your_own_upload_on_its_pi_needs_the_window():
     # the site rule's re-reads ran first on this fake clock (21 s), so by the script the change is 81 s old
     ssh = FakeSsh(script_out("in use", UP.format(newest=81), listed(81)))
     v = await inuse.check(board("tinytapeout", "fpga-2"), ssh, sites, ttc("loaded"), clock=ft, sleep=ft.sleep,
-                          now=lambda: NOW, own_uploads=inuse.OwnUploads(55, 70, at=ft()))  # fmt: skip
+                          now=lambda: NOW, own_uploads=inuse.OwnUploads(((55, 70),), at=ft()))  # fmt: skip
     assert v.verdict == "idle" and any("left out as yours" in s for s in v.signals), v.signals
     assert "your upload window at the check: 76-91 s ago (±5 s)" in v.signals
 
@@ -849,3 +851,147 @@ def test_a_stated_window_never_turns_an_in_use_without_signals_into_idle():
     """The window's own note is no reason for idle: only a change actually left out is."""
     verdict, _ = inuse.parse_script_output(script_out("in use", listed(60)), (55.0, 70.0))
     assert verdict != "idle"
+
+
+# --- issue 61: one window per change ----------------------------------------------------------------------------
+
+# Recorded from the PUBLISHED package 0.0.295 (tests/data/record_one_window.py, run with `uvx --from
+# 'fpgas-online-mcp==0.0.295'` outside this repository), not from this tree: so the test below compares this code with
+# the rule as it was published, never with itself.
+ONE_WINDOW_0_0_295 = json.loads((Path(__file__).parent / "data" / "one_window_0.0.295.json").read_text())
+
+
+def test_the_record_is_of_the_published_0_0_295():
+    assert ONE_WINDOW_0_0_295["version"] == "0.0.295"
+
+
+@pytest.mark.parametrize("name", list(ONE_WINDOW_0_0_295["parse"]))
+def test_one_window_gives_exactly_the_published_rule(name):
+    case = ONE_WINDOW_0_0_295["parse"][name]
+    want = (case["result"][0], case["result"][1])
+    own = None if case["own"] is None else tuple(case["own"])
+    assert inuse.parse_script_output(case["text"], own, case["truncated"]) == want
+    if own is not None:  # the same window as a list of one, as OwnUploads.at_script now gives it
+        assert inuse.parse_script_output(case["text"], (own,), case["truncated"]) == want
+
+
+BOUNDS_0_0_295 = {  # the recorder's BOUNDS: (end age, start age, claim age)
+    "bool": (True, 10, 600),
+    "negative": (-1, 10, 600),
+    "order": (20, 10, 600),
+    "length": (0, 121, 600),
+    "claim": (500, 606, 600),
+    "nan": (math.nan, 10, 600),
+    "inf": (0, math.inf, 600),
+    "edge length": (0, 120, 600),
+    "edge claim": (500, 605, 600),
+}
+
+
+@pytest.mark.parametrize("name", list(ONE_WINDOW_0_0_295["bounds"]))
+def test_one_window_keeps_the_published_bounds(name):
+    lo, hi, claim_age = BOUNDS_0_0_295[name]
+    want = ONE_WINDOW_0_0_295["bounds"][name]
+    if want[0] == "ok":
+        assert inuse.own_uploads([(lo, hi)], 1.0, claim_age).windows == ((want[1], want[2]),)
+    else:
+        with pytest.raises(ValueError) as e:
+            inuse.own_uploads([(lo, hi)], 1.0, claim_age)
+        assert str(e.value) == want[1]
+
+
+def test_one_window_keeps_the_published_texts_and_shift():
+    for w, text in ONE_WINDOW_0_0_295["window_text"].items():
+        assert inuse.windows_text((tuple(json.loads(w)),)) == text
+    assert inuse.OwnUploads(((60.0, 75.0),), at=10.0).at_script(12.0, 13.5) == (tuple(ONE_WINDOW_0_0_295["at_script"]),)
+
+
+UPLOAD, DELETE = (200.0, 203.0), (160.0, 161.0)  # an upload, then its delete 40 s later: oldest first
+
+
+def two(*ages, newest=None, verdict="in use"):
+    newest = min(ages) if newest is None else newest
+    return inuse.parse_script_output(script_out(verdict, UP.format(newest=newest), listed(*ages)), (UPLOAD, DELETE))
+
+
+def test_an_upload_and_its_delete_are_left_out_each_by_its_window():
+    verdict, signals = two(160, 202)
+    assert verdict == "idle", signals
+    assert signals[:2] == [
+        "your upload windows at the check: 1: 200-203 s ago (±5 s); 2: 160-161 s ago (±5 s)",
+        "left out as yours: ~/Uploads change(s) 160 s ago: window 2, 202 s ago: window 1, each inside one of your "
+        "upload windows",
+    ]
+
+
+def test_a_change_between_your_windows_is_in_use():
+    """The case of issue 61: one range from the upload to the delete took this as the caller's."""
+    verdict, signals = two(160, 180, 202)
+    assert verdict == "in use"
+    assert "~/Uploads change(s) 180 s ago are outside your upload windows" in signals
+
+
+@pytest.mark.parametrize(
+    ("age", "mine"),
+    [(155, True), (154, False), (166, True), (167, False), (195, True), (194, False), (208, True), (209, False)],
+)
+def test_the_slack_is_five_seconds_each_side_of_each_window(age, mine):
+    verdict, signals = two(age)
+    assert (verdict == "idle") is mine, signals
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        [],  # no list
+        ["changes in ~/Uploads under 300 s (s ago): ?"],
+        [listed(160, 161) + " and more"],
+        [listed(160), listed(160)],
+        [listed(161)],  # disagrees with the newest change, 160
+    ],
+)
+def test_any_doubt_about_the_list_takes_nothing_as_yours_with_several_windows(extra):
+    out = script_out("in use", UP.format(newest=160), *extra)
+    verdict, signals = inuse.parse_script_output(out, (UPLOAD, DELETE))
+    assert verdict == "in use" and UP_SIGNAL.format(newest=160) in signals, signals
+
+
+def test_truncated_output_leaves_nothing_out_with_several_windows():
+    out = script_out("in use", UP.format(newest=160), listed(160, 202))
+    verdict, signals = inuse.parse_script_output(out, (UPLOAD, DELETE), truncated=True)
+    assert verdict == "in use" and inuse.TRUNCATED in signals and UP_SIGNAL.format(newest=160) in signals
+
+
+async def test_several_windows_move_with_the_time_until_the_script_ran():
+    assert inuse.OwnUploads(((20, 30), (10, 11)), at=0.0).at_script(3.0, 7.0) == ((23.0, 37.0), (13.0, 18.0))
+    times = iter([100.0, 104.0])  # sent, received
+    out = script_out("in use", UP.format(newest=13), listed(13, 41))  # 13 inside window 2, 41 = 30 + 4 + 5 + 2: not
+    v = await inuse.check(board(), FakeSsh(out), None, None, clock=lambda: next(times),
+                          own_uploads=inuse.OwnUploads(((20, 30), (10, 11)), at=100.0))  # fmt: skip
+    assert v.verdict == "in use" and "~/Uploads change(s) 41 s ago are outside your upload windows" in v.signals
+
+
+@pytest.mark.parametrize(
+    ("windows", "why"),
+    [
+        ([], "1 to 4 windows"),
+        ([(50, 51), (40, 41), (30, 31), (20, 21), (10, 11)], "1 to 4 windows"),
+        ("10,20", "1 to 4 windows"),
+        ([(10, 20, 30)], "two ages"),
+        ([(30, 40), (35, 36)], "must not overlap"),
+        ([(10, 20), (30, 40)], "oldest first"),
+        ([(100, 156), (0, 55)], "together may cover at most 120 s"),  # 56 + 55 + 10 = 121
+        ([(100, 120), (0, 30), (-1, 0)], "not in the future"),  # each window as one window is bounded
+        ([(590, 606), (0, 10)], "inside your claim"),
+    ],
+)
+def test_several_windows_out_of_bounds_are_refused(windows, why):
+    with pytest.raises(ValueError, match=why):
+        inuse.own_uploads(windows, 0.0, 600)
+
+
+def test_several_windows_at_their_bounds_are_taken():
+    assert inuse.own_uploads([(100, 155), (0, 55)], 0.0, 600).windows == ((100.0, 155.0), (0.0, 55.0))  # 120 exactly
+    assert inuse.own_uploads([(10, 20), (0, 10)], 0.0, 600).windows == ((10.0, 20.0), (0.0, 10.0))  # touching
+    four = [(40, 41), (30, 31), (20, 21), (10, 11)]
+    assert len(inuse.own_uploads(four, 0.0, 600).windows) == 4

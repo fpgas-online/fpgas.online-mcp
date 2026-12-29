@@ -180,7 +180,7 @@ async def power_cycle(
     """`should_stop()` is asked just before the master is closed and just before the toggle: true (the
     caller hung up, or the claim is no longer live) ends the cycle with nothing toggled.
 
-    `own_uploads`: the holder's stated ~/Uploads window (power_cycle's own_upload), given to the check
+    `own_uploads`: the holder's stated ~/Uploads windows (power_cycle's own_upload), given to the check
     and stated in the steps every time.
 
     The claim's `allow_unoffered` (never an argument) lets the check and the boot id reads reach a
@@ -189,9 +189,14 @@ async def power_cycle(
     is_tt = board.site == "tinytapeout"
     allow = claim.allow_unoffered
 
-    if own_uploads is not None:
+    if own_uploads is not None and len(own_uploads.windows) > 1:
         steps.append(
-            f"your upload window as stated: {inuse._window_text((own_uploads.lo_s, own_uploads.hi_s))} when the call "
+            f"your upload windows as stated: {inuse.windows_text(own_uploads.windows)} when the call arrived; only "
+            "~/Uploads changes inside one of them are left out"
+        )
+    elif own_uploads is not None:
+        steps.append(
+            f"your upload window as stated: {inuse._window_text(own_uploads.windows[0])} when the call "
             "arrived; only ~/Uploads changes inside it are left out"
         )
     verdict = await inuse_check(

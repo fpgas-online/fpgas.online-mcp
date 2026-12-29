@@ -700,8 +700,51 @@ async def test_power_cycle_sends_your_upload_window_as_ages_and_returns_it(stack
         ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
         r = ok(await call(c, "power_cycle", board=WELLAND, own_upload={"start": ago(4), "end": ago(1)}))
     own = stack.power.kw["own_uploads"]
-    assert isinstance(own, inuse.OwnUploads) and 1 <= own.lo_s < 3 and 4 <= own.hi_s < 6, own
-    assert r["own_upload"] == f"{round(own.lo_s)}-{round(own.hi_s)} s ago when the call arrived"
+    ((lo, hi),) = own.windows
+    assert isinstance(own, inuse.OwnUploads) and 1 <= lo < 3 and 4 <= hi < 6, own
+    assert r["own_upload"] == f"{round(lo)}-{round(hi)} s ago when the call arrived"
+
+
+async def test_power_cycle_sends_several_windows_and_returns_each(stack, monkeypatch):
+    """An upload, then a delete: two windows, oldest first, sent under issue 61's key and stated back one by one."""
+    sent = []
+    async with stack.session() as c:
+        ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
+        fe = stack.frontends[-1]
+        orig = fe.call
+
+        async def spy(op, **args):
+            sent.append((op, args))
+            return await orig(op, **args)
+
+        monkeypatch.setattr(fe, "call", spy)
+        windows = [{"start": ago(4), "end": ago(3)}, {"start": ago(2), "end": ago(1)}]  # inside the claim just taken
+        r = ok(await call(c, "power_cycle", board=WELLAND, own_upload=windows))
+    args = next(a for op, a in sent if op == "power_cycle")
+    assert "own_upload_ages" not in args and len(args["own_upload_windows"]) == 2, args
+    (lo1, hi1), (lo2, hi2) = stack.power.kw["own_uploads"].windows
+    assert 3 <= lo1 < 4 and 4 <= hi1 < 5 and 1 <= lo2 < 2 and 2 <= hi2 < 3, (lo1, hi1, lo2, hi2)
+    assert r["own_upload"] == [f"{round(lo)}-{round(hi)} s ago when the call arrived" for lo, hi in
+                               stack.power.kw["own_uploads"].windows]  # fmt: skip
+
+
+async def test_power_cycle_sends_a_list_of_one_window_as_before(stack, monkeypatch):
+    """A list of one window goes as the one window of issue 58 (own_upload_ages), so a broker of then reads it."""
+    sent = []
+    async with stack.session() as c:
+        ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
+        fe = stack.frontends[-1]
+        orig = fe.call
+
+        async def spy(op, **args):
+            sent.append((op, args))
+            return await orig(op, **args)
+
+        monkeypatch.setattr(fe, "call", spy)
+        r = ok(await call(c, "power_cycle", board=WELLAND, own_upload=[{"start": ago(4), "end": ago(1)}]))
+    args = next(a for op, a in sent if op == "power_cycle")
+    assert len(args["own_upload_ages"]) == 2 and "own_upload_windows" not in args, args
+    assert isinstance(r["own_upload"], str)
 
 
 async def test_power_cycle_without_a_window_states_none(stack):
@@ -719,15 +762,46 @@ async def test_power_cycle_without_a_window_states_none(stack):
         ((130, 4), "at most 120 s"),
         ((60, 50), "inside your claim"),  # the claim was taken just now
         ({"start": "2026-12-29T10:00:00", "end": "2026-12-29T10:00:05"}, "timezone"),  # no time zone
+        ([], "states no window"),
+        ([(4, 3), (2, 3)], "end is before start"),  # the second of two
+        # the claim was taken just now, so the windows below lie in its first 5 s (the cover bound: tests/test_inuse.py)
+        ([(4, 2), (3, 1)], "must not overlap"),
+        ([(2, 1), (4, 3)], "oldest first"),
+        ([(4.5, 4.4), (4, 3.9), (3, 2.9), (2, 1.9), (1, 0.9)], "1 to 4 windows"),
     ],
 )
 async def test_power_cycle_refuses_a_window_out_of_bounds(stack, window, why):
+    def at(w):
+        return {"start": ago(w[0]), "end": ago(w[1])}
+
     if isinstance(window, tuple):
-        window = {"start": ago(window[0]), "end": ago(window[1])}
+        window = at(window)
+    elif isinstance(window, list):
+        window = [at(w) for w in window]
     async with stack.session() as c:
         ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
         text = err(await call(c, "power_cycle", board=WELLAND, own_upload=window))
     assert why in text and stack.power.calls == [], text
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        ({"own_upload_ages": [1, 2], "own_upload_windows": [[1, 2]]}, "not both"),
+        ({"own_upload_windows": "1,2"}, "list of [end age, start age] pairs"),
+        ({"own_upload_windows": []}, "1 to 4 windows"),
+        ({"own_upload_windows": [[1, 2, 3]]}, "two ages"),
+        ({"own_upload_windows": [[1, 2], [3, 4]]}, "oldest first"),  # newest first
+        ({"own_upload_windows": [[1, 2]] * 5}, "1 to 4 windows"),
+    ],
+)
+async def test_the_broker_refuses_bad_windows(stack, args, why):
+    async with stack.session() as c:
+        ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
+        fe = stack.frontends[-1]
+        with pytest.raises(client.BrokerError) as e:
+            await fe.call("power_cycle", board=WELLAND, claim_ids=list(fe.claim_ids), **args)
+    assert e.value.code == "bad_request" and why in str(e.value) and stack.power.calls == [], e.value
 
 
 @pytest.mark.parametrize("ages", [[1], [1, 2, 3], "1,2", [1, "2"], [True, 2], [3, 1], [-1, 2]])
@@ -745,6 +819,8 @@ def test_an_older_broker_that_ignored_the_window_is_named():
     assert warning and "older than the own_upload option" in warning
     assert client.ignored_option("power_cycle", {"own_upload_ages": [1, 2]}, {"ok": True, "own_upload": "x"}) is None
     assert client.ignored_option("power_cycle", {}, {"ok": True}) is None
+    warning = client.ignored_option("power_cycle", {"own_upload_windows": [[1, 2], [3, 4]]}, {"ok": True})
+    assert warning and "older than the own_upload option" in warning
 
 
 async def test_power_cycle_failure_is_error(stack):

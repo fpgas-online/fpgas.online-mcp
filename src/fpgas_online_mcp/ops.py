@@ -835,16 +835,22 @@ async def op_run(state: State, args: dict, conn: Conn) -> dict:
 
 
 def _own_uploads(args: dict, claim: Claim, at: float) -> inuse.OwnUploads | None:
-    """power_cycle's `own_upload_ages`: [the age of the holder's last ~/Uploads change, the age of its first], in
-    seconds when the call arrived (the front end turns the stated times into these), bounded by inuse.own_uploads."""
-    ages = args.get("own_upload_ages")
-    if ages is None:
+    """power_cycle's stated ~/Uploads windows, in seconds when the call arrived (the front end turns the stated times
+    into these), bounded by inuse.own_uploads. One window comes as `own_upload_ages` [its end's age, its start's age]
+    (as since issue 58, so a broker of then reads it too); several as `own_upload_windows`, a list of such pairs,
+    oldest first (issue 61). Never both."""
+    ages, windows = args.get("own_upload_ages"), args.get("own_upload_windows")
+    if ages is not None and windows is not None:
+        raise BrokerError("bad_request", "give own_upload_ages or own_upload_windows, not both")
+    if ages is None and windows is None:
         return None
-    if not isinstance(ages, list) or len(ages) != 2:
+    if ages is not None and (not isinstance(ages, list) or len(ages) != 2):
         raise BrokerError("bad_request", "own_upload_ages must be a list of two numbers")
+    if windows is not None and not isinstance(windows, list):
+        raise BrokerError("bad_request", "own_upload_windows must be a list of [end age, start age] pairs")
     claim_age = (datetime.now(UTC) - claim.started).total_seconds()
     try:
-        return inuse.own_uploads(ages[0], ages[1], at, claim_age)
+        return inuse.own_uploads([ages] if ages is not None else windows, at, claim_age)
     except ValueError as e:
         raise BrokerError("bad_request", str(e)) from e
 
@@ -884,8 +890,9 @@ async def op_power_cycle(state: State, args: dict, conn: Conn) -> dict:
         "steps": r.steps,
         "as_of": _now(),
     }
-    if own is not None:  # the window as used, so a wrong one shows afterwards (and a front end knows we read it)
-        out["own_upload"] = f"{round(own.lo_s)}-{round(own.hi_s)} s ago when the call arrived"
+    if own is not None:  # the windows as used, so a wrong one shows afterwards (and a front end knows we read them)
+        used = [f"{round(lo)}-{round(hi)} s ago when the call arrived" for lo, hi in own.windows]
+        out["own_upload"] = used[0] if len(used) == 1 else used
     return out
 
 
