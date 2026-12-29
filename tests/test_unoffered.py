@@ -666,3 +666,46 @@ async def test_a_hold_until_in_other_digits_is_wrapped(stack):  # noqa: F811
     async with broker() as c:
         listed = await c.call("list_boards", site="welland")
     assert listed["held"][OFFERED]["until"] == W(until)
+
+
+# --- issue 37: a Pi in condition checking (boot check unfinished, or restarting after a power cut) -------------------
+
+CHECKING = "welland:pi-sw1-p14"  # attention in the fixture; set to checking by `checking`
+
+
+def checking(stack, name="pi-sw1-p14"):  # noqa: F811
+    """The registry as the site writes it for a Pi whose power the gateway cut and which has not beaten since."""
+    registry = json.loads((HERE / "fixtures" / "welland_registry.json").read_text())
+    for m in registry["machines"]:
+        if m["hostname"] == name:
+            m.update(condition="checking", offered=False)
+    stack.site.override[("welland.fpgas.online", "/fleet/registry.json")] = httpx.Response(200, json=registry)
+
+
+async def test_the_option_is_refused_for_a_pi_in_condition_checking(stack):  # noqa: F811
+    expected = (
+        f"{CHECKING} is in condition checking: allow_unoffered reaches only a Pi that is up "
+        "(condition operational or attention)"
+    )
+    checking(stack)
+    async with broker() as c:
+        e = await refused(c, "claim_board", board=CHECKING, purpose="look", allow_unoffered=True)
+        assert e.code == "unoffered_not_covered" and e.message == f"{expected}; call again without allow_unoffered"
+        status = await c.call("board_status", board=CHECKING, check_use=False, allow_unoffered=True)
+        assert status["board"]["condition"] == "checking" and status["allow_unoffered"] is False
+        assert status["not_offered"].startswith(f"allow_unoffered was ignored: {expected}")
+    assert stack.inuse.calls == [] and stack.state.claims.all() == [] and ssh_calls() == 0
+
+
+@pytest.mark.parametrize("op", ["connect", "run", "power_cycle"])
+async def test_a_claim_with_the_option_is_refused_once_its_pi_is_in_condition_checking(stack, op):  # noqa: F811
+    claim_id = await seed_claim(stack, CHECKING, allow_unoffered=True)  # taken while the Pi was up (attention)
+    checking(stack)  # then a Reset: no power, no beat since
+    args = {"command": "true"} if op == "run" else {}
+    async with broker() as c:
+        e = await refused(c, op, board=CHECKING, claim_id=claim_id, **args)
+    assert e.code == "unoffered_not_covered"
+    assert e.message == (
+        f"{CHECKING} is now in condition checking: allow_unoffered no longer covers it; release the claim"
+    )
+    assert stack.power.calls == [] and ssh_calls() == 0 and password_reads(stack) == 0

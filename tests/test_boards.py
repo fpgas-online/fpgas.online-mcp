@@ -229,6 +229,11 @@ async def test_unoffered_refusal_covers_only_welland_pis_that_are_up(client, sit
         "welland:pi-sw2-p18 is missing (not checking in): allow_unoffered reaches only a Pi that is up "
         "(condition operational or attention)"
     )
+    checking = replace(boards["welland:pi-sw2-p38"], condition="checking", offered=False)  # issue 37
+    assert unoffered_refusal(checking) == (
+        "welland:pi-sw2-p38 is in condition checking: allow_unoffered reaches only a Pi that is up "
+        "(condition operational or attention)"
+    )
     assert "ps1 lists only the hosts it offers" in unoffered_refusal(boards["ps1:pi3"])
     assert "already reaches its Pi" in unoffered_refusal(boards["tinytapeout:tt06"])
     assert unoffered_refusal(replace(boards["welland:pi-sw2-p38"], setup_port=True)) == (
