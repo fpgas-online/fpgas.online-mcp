@@ -43,7 +43,7 @@ INSTRUCTIONS = (
 )
 
 Site = Literal["welland", "ps1", "tinytapeout"]
-Topic = Literal["boards", "ssh", "power", "in-use", "tinytapeout"]
+Topic = Literal["boards", "ssh", "power", "in-use", "in-use-script", "tinytapeout"]
 Section = Literal[SECTIONS + ("all",)]
 BoardArg = Annotated[
     str, Field(description="Board id '<site>:<name>', e.g. 'welland:pi-sw1-p2' (a bare name works when unique)")
@@ -376,8 +376,8 @@ def build_server(fe: Frontend) -> MCPServer:
         (
             guide,
             "Read the fpgas.online guide: what the sites offer and the sharing rules, or one topic "
-            "(boards, ssh, power, in-use, tinytapeout) with links to the full docs. Each answer is the whole page, "
-            "never cut (the longest, in-use, is about 26 KB): read it to the end.",
+            "(boards, ssh, power, in-use, in-use-script, tinytapeout) with links to the full docs. "
+            "Each answer is the whole page, never cut: read it to the end.",
             _hints(True, False, True, title="fpgas.online guide"),
         ),
         (

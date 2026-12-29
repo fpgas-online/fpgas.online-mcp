@@ -91,7 +91,7 @@ SELF_TOKEN = re.compile(r"[A-Za-z0-9]{16,64}")  # the script checks the same for
 
 
 def remote_script(window_s: int | None = None, self_token: str | None = None) -> str:
-    """The heredoc body of data/in_use.sh (the file is the whole block from in-use.md), with its
+    """The heredoc body of data/in_use.sh (the file is the whole block from in-use-script.md), with its
     last-activity window set to `window_s`, by default config.toml's `last_activity`. That one value
     is every window the script has: tmux key presses, ssh terminals, ~/Uploads, sftp-server.
 
