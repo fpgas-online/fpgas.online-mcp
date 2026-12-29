@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from importlib import resources
 from pathlib import Path
 
 import pytest
@@ -584,6 +585,36 @@ def test_remote_script_refuses_a_nonce_of_another_form(bad):
 def test_the_nonce_goes_between_the_quotes_once():
     s = inuse.remote_script(self_token=NONCE)
     assert s.count(f"\nself='{NONCE}'\n") == 1 and "\nself=''\n" not in s
+
+
+class _ScriptText:
+    """Stands in for importlib.resources.files(...) so that remote_script reads `text` as data/in_use.sh."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def joinpath(self, _name):
+        return self
+
+    def read_text(self):
+        return self.text
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("\nself=''\n", "\nself=''\nself=''\n"),  # two lines next to each other share one newline
+        ("\nself=''\n", "\nself=''\n\nself=''\n"),
+        ("\nself=''\n", "\n"),
+        ("\nself=''\n", "\nself='' \n"),
+    ],
+)  # fmt: skip
+def test_the_self_line_must_be_one_whole_line(monkeypatch, old, new):
+    text = resources.files("fpgas_online_mcp").joinpath("data/in_use.sh").read_text()
+    assert text.count(old) == 1
+    monkeypatch.setattr(inuse.resources, "files", lambda _package: _ScriptText(text.replace(old, new)))
+    with pytest.raises(RuntimeError, match="exactly once"):
+        inuse.remote_script(self_token=NONCE)
 
 
 def test_the_new_lines_match_no_parsed_pattern(scratch, awk):

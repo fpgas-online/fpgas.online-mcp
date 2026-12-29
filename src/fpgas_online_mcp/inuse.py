@@ -103,15 +103,15 @@ def remote_script(window_s: int | None = None, self_token: str | None = None) ->
     body = text[start : text.rindex("\nEOF") + 1]
     if body.count(SCRIPT_WINDOW) != 1:
         raise RuntimeError(f"data/in_use.sh must set {SCRIPT_WINDOW!r} exactly once")
-    if body.count(SCRIPT_SELF) != 1:
+    lines = body.split("\n")  # whole lines: two adjacent `self=''` lines share one newline in a substring count
+    if lines.count(SCRIPT_SELF.strip()) != 1:
         raise RuntimeError(f"data/in_use.sh must set {SCRIPT_SELF.strip()!r} exactly once")
-    window_s = config.last_activity_s() if window_s is None else window_s
-    body = body.replace(SCRIPT_WINDOW, f"win={int(window_s)};")
     if self_token is not None:
         if not SELF_TOKEN.fullmatch(self_token):
             raise ValueError("self_token must be 16 to 64 ASCII letters and digits")
-        body = body.replace(SCRIPT_SELF, f"\nself='{self_token}'\n")
-    return body
+        lines[lines.index(SCRIPT_SELF.strip())] = f"self='{self_token}'"
+    window_s = config.last_activity_s() if window_s is None else window_s
+    return "\n".join(lines).replace(SCRIPT_WINDOW, f"win={int(window_s)};")
 
 
 def _now_iso() -> str:
