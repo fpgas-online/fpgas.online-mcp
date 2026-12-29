@@ -8,6 +8,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -454,3 +455,224 @@ async def test_ping_never_fails_on_the_config(running, monkeypatch):
     info = await c.call("ping")
     assert info["config_file"] is None and "read-only" in info["last_activity_s"]
     await c.close()
+
+
+# --- issue 63: a broker is replaced although sessions were open ----------------------------------------------
+
+
+async def test_a_session_that_stopped_calling_no_longer_keeps_the_broker_from_being_replaced(env):
+    """A front end closes a pooled connection after idle_close_s, so a newer client can then replace the broker."""
+    from fpgas_online_mcp.mcp_server import Frontend
+
+    old = await _old_broker(env, 0)
+    fe = Frontend("s:1@h", connect=lambda h: client.connect(h, spawn=False), idle_close_s=0.2)
+    await fe.call("ping")  # the session's pooled connection to the old broker
+    kept = await client.connect("new:1@h")
+    assert kept.broker_version == "0.0.1" and not old.done()  # busy: the session's connection is open
+    await kept.close()
+    await asyncio.sleep(0.5)  # past idle_close_s: the session closed its connection
+    assert fe._idle == []
+    c = await client.connect("new:2@h")
+    assert c.broker_version == __version__ and (await c.call("ping"))["pid"] != os.getpid()
+    await asyncio.wait_for(old, timeout=5)
+    assert (await fe.call("ping"))["version"] == __version__  # the session's next call reaches the new broker
+    await fe.close()
+    await c.close()
+
+
+async def test_a_live_claim_blocks_the_replacement_with_every_connection_closed(env):
+    from fpgas_online_mcp.claims import ClaimStore
+
+    store = ClaimStore(paths.state_dir())
+    claim = await store.claim("welland:pi-sw1-p2", 30, "x", "a:1@h")
+    files = sorted((paths.state_dir() / "claims").glob("*.json"))
+    before = {f.name: f.read_bytes() for f in files}
+    as_read = store.get(claim.claim_id)
+    sock = paths.runtime_dir() / SOCK_NAME
+    broker = Broker(active_claims=store.active_count)
+    broker.version = "0.0.1"
+    old = asyncio.create_task(serve(sock, broker))
+    await _wait_for_sock(sock)
+    c = await client.connect("new:1@h")  # no other connection at all
+    assert c.broker_version == "0.0.1" and not old.done()
+    after = {f.name: f.read_bytes() for f in sorted((paths.state_dir() / "claims").glob("*.json"))}
+    assert after == before and store.get(claim.claim_id) == as_read
+    await c.close()
+    broker.stop()
+    await old
+
+
+async def test_a_client_that_finds_no_broker_during_a_replacement_finds_the_new_one(env, monkeypatch):
+    """The newer client holds the start-up lock from its request to stop until its own broker answers, so a client
+    arriving in between waits and then finds that broker: it never starts one of its own there."""
+    old = await _old_broker(env, 0)
+    spawned_by = []
+    real_spawn, real_gone = client._spawn, client._wait_gone
+
+    def spawn():
+        spawned_by.append(asyncio.current_task().get_name())
+        return real_spawn()
+
+    arrived = []
+
+    async def gone():
+        await real_gone()  # the old broker's socket is gone: a client arriving now finds no broker
+        arrived.append(asyncio.create_task(client.connect("late:1@h"), name="late"))
+        await asyncio.sleep(0.3)  # let it run as far as it can before this client starts its broker
+
+    monkeypatch.setattr(client, "_spawn", spawn)
+    monkeypatch.setattr(client, "_wait_gone", gone)
+    c = await asyncio.create_task(client.connect("new:1@h"), name="new")
+    late = await asyncio.wait_for(arrived[0], timeout=10)
+    assert spawned_by == ["new"]  # the late client started nothing
+    assert (await late.call("ping"))["pid"] == (await c.call("ping"))["pid"] != os.getpid()
+    await asyncio.wait_for(old, timeout=5)
+    await late.close()
+    await c.close()
+
+
+def _lock_is_free() -> bool:
+    """Whether broker.lock can be taken now (tried from a fresh file description, released at once)."""
+    import fcntl
+
+    fd = os.open(paths.runtime_dir() / "broker.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+@pytest.mark.parametrize("how", ["spawn fails", "never answers"])
+async def test_the_lock_is_released_when_the_new_broker_does_not_start(env, monkeypatch, how):
+    """The newer client stopped the old broker but its own never answers: the error is the one a failed start always
+    gave, the lock is free again, and the next client starts a broker."""
+    old = await _old_broker(env, 0)
+    if how == "spawn fails":
+
+        def spawn():
+            raise BrokerError("start_failed", "could not start the broker (exit 1); see the log")
+
+        want = "could not start the broker (exit 1)"
+    else:
+        sleeper = subprocess.Popen(["sleep", "30"])  # a pid that lives but never serves the socket
+
+        def spawn():
+            return sleeper.pid
+
+        monkeypatch.setattr(client, "START_TIMEOUT_S", 0.5)
+        want = "the broker did not start within 0s"  # START_TIMEOUT_S formatted as before: :.0f
+    real_spawn = client._spawn
+    monkeypatch.setattr(client, "_spawn", spawn)
+    with pytest.raises(BrokerError) as e:
+        await client.connect("new:1@h")
+    assert e.value.code == "start_failed" and want in e.value.message, e.value.message
+    await asyncio.wait_for(old, timeout=5)  # the old broker did stop
+    assert _lock_is_free()
+    monkeypatch.setattr(client, "_spawn", real_spawn)
+    c = await client.connect("next:1@h")
+    assert c.broker_version == __version__ and (await c.call("ping"))["pid"] != os.getpid()
+    await c.close()
+    if how == "never answers":
+        sleeper.kill()
+        sleeper.wait()
+
+
+async def test_a_busy_answer_frees_the_lock_at_once_and_the_call_runs_on_the_old_broker(env):
+    old = await _old_broker(env, 0)
+    other = await client.connect("old:1@h", spawn=False)  # another session's open connection: busy
+    c = await client.connect("new:1@h")
+    assert _lock_is_free()
+    assert c.broker_version == "0.0.1" and (await c.call("ping"))["pid"] == os.getpid() and not old.done()
+    await c.close()
+    await other.close()
+    old.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old
+
+
+async def test_a_client_killed_while_it_holds_the_lock_frees_it(env):
+    """The lock is a flock on a file: the kernel releases it when its holder dies."""
+    holder = env / "hold_lock.py"
+    holder.write_text(
+        "import asyncio, sys\n"
+        "from fpgas_online_mcp import client\n"
+        "async def main():\n"
+        "    async with client._start_lock():\n"
+        "        print('held', flush=True)\n"
+        "        await asyncio.sleep(60)\n"
+        "asyncio.run(main())\n"
+    )
+    child = subprocess.Popen([sys.executable, str(holder)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == "held"
+        assert not _lock_is_free()
+        child.kill()
+        child.wait(timeout=5)
+        assert _lock_is_free()
+        c = await client.connect("next:1@h")  # starts a broker under the lock the dead client held
+        assert (await c.call("ping"))["pid"] != os.getpid()
+        await c.close()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+async def test_a_client_holding_the_lock_does_not_stall_a_newer_client_at_an_older_broker(env):
+    """While somebody else holds the lock (starting or replacing a broker), a newer client at an older broker does not
+    wait for it: it keeps using the older broker, as on a busy answer."""
+    import fcntl
+
+    old = await _old_broker(env, 0)
+    fd = os.open(paths.runtime_dir() / "broker.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # held, and never let go during the call
+    try:
+        c = await asyncio.wait_for(client.connect("new:1@h"), timeout=2)
+        assert c.broker_version == "0.0.1" and not old.done()
+        await c.close()
+    finally:
+        os.close(fd)
+    old.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await old
+
+
+async def test_two_newer_clients_at_the_same_moment_end_on_one_broker_without_waiting_long(env):
+    """Whichever way they interleave, both end on the same broker well inside the normal start time; neither raises."""
+    old = await _old_broker(env, 0)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    a, b = await asyncio.wait_for(asyncio.gather(client.connect("a:1@h"), client.connect("b:1@h")), timeout=20)
+    took = loop.time() - t0
+    assert (await a.call("ping"))["pid"] == (await b.call("ping"))["pid"]
+    assert took < client.START_TIMEOUT_S, took
+    assert _lock_is_free()
+    await a.close()
+    await b.close()
+    if not old.done():  # each kept the other from replacing it: the next newer client does, once both are gone
+        c = await client.connect("c:1@h")
+        assert c.broker_version == __version__
+        await asyncio.wait_for(old, timeout=5)
+        await c.close()
+
+
+async def test_a_lock_held_too_long_fails_loud_instead_of_stopping_every_client(env, monkeypatch):
+    """No broker runs and a hung process keeps the start-up lock: the client fails after LOCK_TIMEOUT_S, naming it."""
+    import fcntl
+
+    monkeypatch.setattr(client, "LOCK_TIMEOUT_S", 0.5)
+    fd = os.open(paths.runtime_dir() / "broker.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        with pytest.raises(BrokerError) as e:
+            await asyncio.wait_for(client.connect("new:1@h"), timeout=5)
+    finally:
+        os.close(fd)
+    assert e.value.code == "start_failed" and "broker.lock" in e.value.message and "hung" in e.value.message
+
+
+def test_the_lock_limit_covers_the_longest_hold():
+    assert client.LOCK_TIMEOUT_S > client.STOP_TIMEOUT_S + client.START_TIMEOUT_S
