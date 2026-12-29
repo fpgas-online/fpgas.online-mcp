@@ -54,6 +54,22 @@ def start_default(d, env):
     ]
 
 
+def wait_for_child(env, target, args, timeout_s=10.0):
+    """Wait until the pane's process has a child whose command line contains `args`: the child is what the in-use
+    script reads as the window's program (`ps -A -o ppid=,args=` against `#{pane_pid}`). At most timeout_s; then fail
+    naming the pane. A fixed wait could run the script before the child started (issue 35)."""
+    pane = tmux(env, "list-panes", "-t", target, "-F", "#{pane_pid}").strip()
+    deadline = time.monotonic() + timeout_s
+    while True:
+        ps = subprocess.run(["ps", "-A", "-o", "ppid=,args="], capture_output=True, text=True, timeout=10, check=True)
+        kids = [f[1] for f in (line.split(None, 1) for line in ps.stdout.splitlines()) if len(f) == 2 and f[0] == pane]
+        if any(args in k for k in kids):
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"no child of {target} (pid {pane}) runs {args!r} after {timeout_s:g} s: {kids}")
+        time.sleep(0.05)
+
+
 def windows_section(env):
     out = subprocess.run(["sh", "-c", inuse.remote_script()], env=env, capture_output=True, text=True, timeout=30)
     lines = out.stdout.splitlines()
@@ -76,7 +92,19 @@ def test_an_idle_shell_window_is_no_program_and_a_running_one_is(tmux_env):
     # a login's window, as `new-window` in the zprofile makes it: the default shell, no command
     tmux(env, "new-window", "-d", "-t", "default", "-n", "idle")
     tmux(env, "new-window", "-d", "-t", "default", "-n", "job", "sh -c 'sleep 300; true'")
-    time.sleep(0.3)
+    wait_for_child(env, "default:job", "sleep 300")  # issue 35: the script reads the pane's child
     busy, out = windows_section(env)
     assert len(busy) == 1 and "sleep 300" in busy[0], out
     assert "active: a program running in a tmux window" in out
+
+
+def test_the_wait_fails_when_the_program_never_starts(tmux_env):
+    """The wait is bounded: a pane that never runs the program fails the test, naming the pane's children."""
+    d, env = tmux_env
+    start_default(d, env)
+    tmux(env, "new-window", "-d", "-t", "default", "-n", "job", "sh -c 'sleep 300; true'")
+    with pytest.raises(
+        AssertionError,
+        match=r"no child of default:job \(pid \d+\) runs 'never-started' after 0.5 s: \['sh -c sleep 300; true'\]",
+    ):
+        wait_for_child(env, "default:job", "never-started", timeout_s=0.5)

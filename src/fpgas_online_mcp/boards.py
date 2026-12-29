@@ -20,7 +20,8 @@ NOTES = {
 TT_HOST_SITE = "welland"
 
 # A welland Pi is up and running in these registry conditions (operational: offered unless held; attention: up
-# but not offered, its boot check failed or found no board). `missing` stopped checking in.
+# but not offered, its boot check failed or found no board). `missing` stopped checking in; `checking` has not
+# finished its boot check, or is restarting after a power cut (a Reset: no beat since). Neither is up.
 UP = ("operational", "attention")
 OFFERED_NOTE = (
     "not offered by the site (condition: {condition}): it may be under maintenance; use it only for what the user asked"
