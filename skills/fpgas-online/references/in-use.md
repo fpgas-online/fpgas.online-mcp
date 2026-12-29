@@ -78,7 +78,14 @@ It reuses your master connection from ssh.md (the first call opens it). It print
   into, so it is left out and named on a line `left out of ssh terminals, the help window
   (setup-pi):`. Every other pane stays.
 - `newest change in ~/Uploads` is the age of the newest file, directory or deletion there
-  (someone copying files or building).
+  (someone copying files or building). When it is under 300 s, `changes in ~/Uploads under 300 s
+  (s ago):` lists the age of every such change, newest first (at most 20, then `and more`; `?`
+  when it could not be read).
+- Your own upload counts like anybody's. The check counts every `~/Uploads` change except those a
+  caller states as its own: with the MCP tools, `power_cycle`'s `own_upload` (your upload's start and
+  end, `date -Is` before and after; a delete: its time twice), inside your claim and at most 120 s
+  long. Every listed change must fall inside that window, 5 s either side, or none is taken as
+  yours. The answer states the window it used. By hand, compare the listed ages with your own.
 - `commands running for other logins` lists processes started by another ssh login than
   yours (any command a second agent runs with `ssh host 'openFPGALoader ...'`, with `sudo`
   too, a serial capture, a build), with how long each has run. These need no terminal and write nothing to

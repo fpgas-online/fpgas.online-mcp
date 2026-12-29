@@ -4,9 +4,10 @@ rule. Verdicts: idle, in use, unknown ("unknown" is never "idle").
 
 Two checks combine as: in use if either says so, else unknown if either says so, else idle.
 
-The claim holder's own activity is discounted (spec, "In-use check"): `~/Uploads` changes newer
-than the claim's start, and on Tiny Tapeout `waiting` / `left: ...` after an idle state at claim
-time (`loaded` or `left: ...`). Every other signal still counts.
+A caller's own ~/Uploads changes are left out only when it states them (issue 58): `OwnUploads`, the
+window from its upload's start to its end, checked against every change the script lists. On Tiny
+Tapeout the claim holder's `waiting` / `left: ...` after an idle state at claim time (`loaded` or
+`left: ...`) is discounted. Every other signal still counts.
 """
 
 import asyncio
@@ -47,9 +48,22 @@ MAX_IDLE_WINDOWS = 3
 TT_NOT_LISTED = "carries a Tiny Tapeout board the Tiny Tapeout site does not list"
 TT_NO_SERIAL = "the Pi did not report its Tiny Tapeout board's serial, so web visitors cannot be checked"
 TRUNCATED = "in-use output was truncated"
+# A change is a caller's own when its age, as the script lists it, is inside the caller's stated window widened by
+# this much on each side. Both are ages, each on one clock (the board's for the script, the caller's for its own), so
+# the clocks' offset cancels; what is left: whole seconds on both sides (`date +%s` and the integer part of a file's
+# time, up to 1 s each) and the time between the board's last write and the caller marking its upload done (one round
+# trip through the site, normally under 1 s). The script's own start between the request and its answer is not
+# slack: OwnUploads.at_script widens the window by exactly that.
+UPLOADS_SLACK_S = 5
+# The longest window a caller may state: the site copies a web upload to the board with a 10 s connect timeout and at
+# most 45 s in all (fpgas.online-site pibup/src/pibup/views.py CONNECT_TIMEOUT, UPLOAD_TIMEOUT), and the same again
+# for the leg before it, from the browser to the site. A longer window would let one statement cover others' changes.
+MAX_OWN_WINDOW_S = 120
+OWN_UPLOADS_HINT = "if that ~/Uploads change is your own upload, state its window (power_cycle's own_upload)"
 
 _ACTIVE = re.compile(r"^active: (.*)$")
 _UPLOADS_ACTIVE = re.compile(r"^~/Uploads change, (\d+) s ago$")
+_UPLOADS_LIST = re.compile(r"^changes in ~/Uploads under \d+ s \(s ago\): (-?\d+(?: -?\d+)*)$")
 _VERDICT = re.compile(r"^verdict: (idle|in use|unknown.*)$")
 # Every `unknown=1` path in the script, and the line it prints (the verdict then reads "in use" if
 # anything else is active, which hides the unknown, so we must see these lines ourselves):
@@ -161,27 +175,88 @@ def _other_addresses(lines: list[str]) -> list[str]:
     return seen
 
 
-def parse_script_output(
-    text: str, uploads_ignore_s: float | None = None, truncated: bool = False
-) -> tuple[str, list[str]]:
-    """Read the script's output. `uploads_ignore_s`: ignore a ~/Uploads change younger than this many seconds.
+@dataclass(frozen=True)
+class OwnUploads:
+    """A caller's own changes to ~/Uploads, as it states them: the ages its last change (`lo_s`, the end of its
+    upload, or a delete) and its first (`hi_s`, the upload's start) had when the request arrived, on the caller's
+    clock, and `at`, that moment on the checking process's monotonic clock."""
 
-    Truncated output is never idle: a script "in use" stays "in use" (undiscounted), anything else is unknown.
+    lo_s: float
+    hi_s: float
+    at: float
+
+    def at_script(self, sent: float, received: float) -> tuple[float, float]:
+        """The window when the script read its clock, somewhere between sending it and its answer."""
+        return self.lo_s + (sent - self.at), self.hi_s + (received - self.at)
+
+
+def own_uploads(lo_s, hi_s, at: float, claim_age_s: float) -> OwnUploads:
+    """OwnUploads after its bounds: numbers, 0 <= lo <= hi, at most MAX_OWN_WINDOW_S long, and inside the claim
+    (its start no older than the claim, give or take UPLOADS_SLACK_S). ValueError otherwise."""
+    for v in (lo_s, hi_s):
+        if isinstance(v, bool) or not isinstance(v, int | float) or v != v or v in (float("inf"), float("-inf")):
+            raise ValueError("own_upload: the window's ages must be finite numbers")
+    if not 0 <= lo_s <= hi_s:
+        raise ValueError("own_upload: the window must end after it starts, and not in the future")
+    if hi_s - lo_s > MAX_OWN_WINDOW_S:
+        raise ValueError(f"own_upload: a window may be at most {MAX_OWN_WINDOW_S} s long")
+    if hi_s > claim_age_s + UPLOADS_SLACK_S:
+        raise ValueError("own_upload: the window must be inside your claim (it starts before the claim did)")
+    return OwnUploads(float(lo_s), float(hi_s), at)
+
+
+def _window_text(window: tuple[float, float]) -> str:
+    lo, hi = window
+    return f"{max(0, int(lo))}-{int(hi + 0.999)} s ago (±{UPLOADS_SLACK_S} s)"
+
+
+def _own_uploads_rule(lines: list[str], newest: int, window: tuple[float, float]) -> tuple[bool, str]:
+    """Whether every ~/Uploads change the script lists is inside the caller's window, and what to say. Any doubt
+    (no list, `?`, a cut list, a list whose newest is not the newest change) is not."""
+    found = [m for ln in lines if (m := _UPLOADS_LIST.match(ln.strip()))]
+    if len(found) != 1:
+        return False, "the list of ~/Uploads changes could not be read, so none is taken as yours"
+    ages = [int(a) for a in found[0][1].split()]
+    if min(ages) != newest:
+        return False, "the list of ~/Uploads changes disagrees with the newest change, so none is taken as yours"
+    lo, hi = window[0] - UPLOADS_SLACK_S, window[1] + UPLOADS_SLACK_S
+    outside = [a for a in ages if not lo <= a <= hi]
+    if outside:
+        return False, f"~/Uploads change(s) {', '.join(map(str, outside))} s ago are outside your upload window"
+    return True, f"left out as yours: ~/Uploads change(s) {', '.join(map(str, ages))} s ago, inside your upload window"
+
+
+def parse_script_output(
+    text: str, own: tuple[float, float] | None = None, truncated: bool = False
+) -> tuple[str, list[str]]:
+    """Read the script's output. `own`: the caller's own upload window, as ages when the script read its clock
+    (OwnUploads.at_script); a ~/Uploads change is left out only when every change the script lists is inside it.
+
+    Truncated output is never idle: a script "in use" stays "in use" (nothing left out), anything else is unknown.
     """
     lines = text.splitlines()
     if not lines or not _VERDICT.match(lines[-1].strip()):
         return "unknown", ["the in-use script printed no verdict line"]
     script_verdict = _VERDICT.match(lines[-1].strip())[1]
     if truncated:
-        uploads_ignore_s = None
-    active, notes = [], []
+        own = None
+    active, notes, left_out = [], [], False
+    if own is not None:
+        notes.append(f"your upload window at the check: {_window_text(own)}")
     for ln in lines:
         m = _ACTIVE.match(ln.strip())
         if not m:
             continue
         up = _UPLOADS_ACTIVE.match(m[1])
-        if up and uploads_ignore_s is not None and int(up[1]) < uploads_ignore_s:
-            notes.append(f"ignored the claim holder's own ~/Uploads change, {up[1]} s ago")
+        if up and own is not None:
+            mine, why = _own_uploads_rule(lines, int(up[1]), own)
+            if mine:
+                left_out = True
+                notes.append(why)
+            else:
+                active += [_board_text(m[1]), why]
+        elif up:
+            active += [_board_text(m[1]), OWN_UPLOADS_HINT]
         else:
             active.append(_board_text(m[1]))
     unknown = [_board_text(ln.strip()) for ln in lines if any(p.match(ln) for p in _UNKNOWN_MARKERS)]
@@ -203,7 +278,7 @@ def parse_script_output(
         return "in use", [*active, *clients, *notes, *windows]
     if unknown:
         return "unknown", [*unknown, *notes, *windows]
-    if script_verdict == "idle" or notes:
+    if script_verdict == "idle" or left_out:
         # idle is not a promise: show who else is connected so the caller can ask the user
         others = [_board_text(f"other ssh connection from {a}") for a in _other_addresses(lines)]
         if len(others) > MAX_OTHER_CONNECTIONS:
@@ -252,15 +327,16 @@ def _combine(site: Verdict, ssh: Verdict) -> Verdict:
 async def _check_ssh(
     board: Board,
     ssh,
-    claim: Claim | None,
-    now: Callable[[], datetime],
+    own: OwnUploads | None,
+    clock: Callable[[], float],
     host: BoardId | None = None,
     allow_unoffered: bool = False,
 ) -> Verdict:
     """The script on the board's host: the board itself, or `host` (the Pi a Tiny Tapeout board is
-    plugged into; the claim is still compared against the Tiny Tapeout board). `allow_unoffered`
-    reaches a welland Pi the site does not offer (never used for a Tiny Tapeout board's Pi)."""
+    plugged into). `own`: the caller's stated ~/Uploads window. `allow_unoffered` reaches a welland Pi
+    the site does not offer (never used for a Tiny Tapeout board's Pi)."""
     command = "sh -c " + shlex.quote(remote_script())
+    sent = clock()
     if host is None:
         try:
             result = await ssh.run(board.id, command, SCRIPT_TIMEOUT_S, allow_unoffered=allow_unoffered)
@@ -270,14 +346,14 @@ async def _check_ssh(
             return not_offered_verdict(board)
     else:
         result = await ssh.run(host, command, SCRIPT_TIMEOUT_S, via=board.id)
+    received = clock()
     if result.timed_out:
         return _verdict("unknown", [f"the in-use script timed out after {SCRIPT_TIMEOUT_S:g} s"])
     if result.exit_status != 0:
         return _verdict("unknown", [f"the in-use script exited with status {result.exit_status}"])
-    live, claim_notes = _live_claim(board, claim, now)
-    ignore = (now() - live.started).total_seconds() if live else None
-    verdict, signals = parse_script_output(result.output, ignore, bool(result.truncated))
-    return _verdict(verdict, [*claim_notes, *signals])
+    window = own.at_script(sent, received) if own is not None else None
+    verdict, signals = parse_script_output(result.output, window, bool(result.truncated))
+    return _verdict(verdict, signals)
 
 
 def _tt_state(status: dict) -> tuple[str | None, int | None]:
@@ -394,14 +470,14 @@ async def _tt_site_rule(board: Board, sites, claim: Claim | None, clock, sleep, 
     return await _check_tt(board, sites, claim, clock, sleep, now)
 
 
-async def _check_tt_board(board: Board, ssh, sites, claim: Claim | None, clock, sleep, now) -> Verdict:
+async def _check_tt_board(board: Board, ssh, sites, claim: Claim | None, clock, sleep, now, own=None) -> Verdict:
     """A Tiny Tapeout board: the site rule and the ssh script on its Pi, at the same time."""
     host = await tt_host(sites, board.name)
     if host is None:
         return _verdict("unknown", ["the board page names no Pi: the board is not connected"])
     site_verdict, ssh_verdict = await asyncio.gather(
         _safe(_tt_site_rule(board, sites, claim, clock, sleep, now)),
-        _safe(_check_ssh(board, ssh, claim, now, host)),
+        _safe(_check_ssh(board, ssh, own, clock, host)),
     )
     return _combine(site_verdict, ssh_verdict)
 
@@ -428,13 +504,13 @@ async def _tt_rule_of_pi(board: Board, sites, clock, sleep, now) -> Verdict:
 
 
 async def _check_pi_with_tt(
-    board: Board, ssh, sites, claim: Claim | None, clock, sleep, now, allow_unoffered: bool = False
+    board: Board, ssh, sites, claim: Claim | None, clock, sleep, now, allow_unoffered: bool = False, own=None
 ) -> Verdict:
     """A welland Pi that carries a Tiny Tapeout board: its ssh script and that board's site rule, so a
     web visitor on the Tiny Tapeout page blocks a claim on the Pi too."""
     site_verdict, ssh_verdict = await asyncio.gather(
         _safe(_tt_rule_of_pi(board, sites, clock, sleep, now)),
-        _safe(_check_ssh(board, ssh, claim, now, allow_unoffered=allow_unoffered)),
+        _safe(_check_ssh(board, ssh, own, clock, allow_unoffered=allow_unoffered)),
     )
     return _combine(site_verdict, ssh_verdict)
 
@@ -448,18 +524,20 @@ async def check(
     sleep: Callable[[float], object] = asyncio.sleep,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     allow_unoffered: bool = False,
+    own_uploads: OwnUploads | None = None,
 ) -> Verdict:
     """Live in-use check of one board. Never raises: any failure gives an `unknown` verdict.
 
     `allow_unoffered` lets the script reach a welland Pi the site does not offer (the caller decides
-    that the option applies); a Tiny Tapeout board ignores it (it reaches its Pi through `via`)."""
+    that the option applies); a Tiny Tapeout board ignores it (it reaches its Pi through `via`).
+    `own_uploads`: the caller's stated ~/Uploads window (its `at` on `clock`); nothing else is left out."""
     try:
         if needs_option(board, allow_unoffered):  # from the inventory: never reuse another claim's master
             return not_offered_verdict(board)
         if board.site == "tinytapeout":
-            return await _check_tt_board(board, ssh, sites, claim, clock, sleep, now)
+            return await _check_tt_board(board, ssh, sites, claim, clock, sleep, now, own_uploads)
         if carries_tt(board):
-            return await _check_pi_with_tt(board, ssh, sites, claim, clock, sleep, now, allow_unoffered)
-        return await _check_ssh(board, ssh, claim, now, allow_unoffered=allow_unoffered)
+            return await _check_pi_with_tt(board, ssh, sites, claim, clock, sleep, now, allow_unoffered, own_uploads)
+        return await _check_ssh(board, ssh, own_uploads, clock, allow_unoffered=allow_unoffered)
     except Exception as exc:
         return _failed(exc)

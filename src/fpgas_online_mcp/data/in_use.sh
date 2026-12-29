@@ -151,13 +151,22 @@ $w" in *"
 wmin=$(printf '%s\n' "$w" | awk '$1 != "?" && NF { if (m=="" || $1+0<m) m=$1+0 } END { print m }') ||
   cannot "ssh terminals (awk failed)"
 
-umin=
+umin=; ua=
 if [ -d "$HOME/Uploads" ]; then
-  u=$(find "$HOME/Uploads/" -printf '%T@\n') || cannot "~/Uploads (find failed)"
-  u=$(printf '%s\n' "$u" | sort -n | tail -n 1)
+  ua=$(find "$HOME/Uploads/" -printf '%T@\n') || cannot "~/Uploads (find failed)"
+  u=$(printf '%s\n' "$ua" | sort -n | tail -n 1)
   if [ -n "$u" ]; then umin=$((now - ${u%.*})); else cannot "~/Uploads (no time read)"; fi
 fi
 printf 'newest change in ~/Uploads: %s s ago\n' "${umin:-none}"
+# every change under $win s, newest first, ages only: a caller tells its own upload from another's by them. One
+# awk, so a failure leaves no partial list ("?"); at most 20, then "and more"
+if [ -n "$umin" ] && [ "$umin" -lt "$win" ]; then
+  ul=$(printf '%s\n' "$ua" | awk -v now="$now" -v win="$win" '
+    NF { s=$1; sub(/\..*/, "", s); a=now-s; if (a < win) { n++; v[n]=a } }
+    END { for (i=2; i<=n; i++) { x=v[i]; for (j=i-1; j>=1 && v[j]>x; j--) v[j+1]=v[j]; v[j+1]=x }
+          for (i=1; i<=n && i<=20; i++) printf "%s%d", (i>1 ? " " : ""), v[i]; if (n>20) printf " and more" }') || ul=
+  printf 'changes in ~/Uploads under %s s (s ago): %s\n' "$win" "${ul:-?}"
+fi
 
 # commands running for other ssh logins (an agent's `ssh host 'flash...'`): any process that
 # is a direct child of an sshd login other than yours, apart from tmux (counted above) and

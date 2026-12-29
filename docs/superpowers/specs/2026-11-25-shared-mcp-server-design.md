@@ -223,6 +223,12 @@ Every other signal — another login, a tmux client, another login's running com
 non-zero `clients` count — still refuses. So "load a design, it hangs, power-cycle" works
 for the holder, while a human who arrives during the claim still stops it.
 
+Since 2026-12-29 (fpgas.online-mcp issue 58) `~/Uploads` changes are no longer discounted by the
+claim: the check counts every `~/Uploads` change except those a caller states as its own
+(`power_cycle`'s `own_upload`, a window inside the claim of at most 120 s), and only when every
+change the script lists falls inside that window, 5 s either side. The Tiny Tapeout discount
+above is unchanged.
+
 ### Packaging
 
 - Python ≥3.12, `uv`. MCP front end on the official `mcp` SDK or FastMCP — the builder

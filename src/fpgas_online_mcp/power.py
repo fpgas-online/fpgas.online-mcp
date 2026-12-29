@@ -175,9 +175,13 @@ async def power_cycle(
     sleep: Callable[[float], object] = asyncio.sleep,
     inuse_check=inuse.check,
     should_stop: Callable[[], bool] = lambda: False,
+    own_uploads: inuse.OwnUploads | None = None,
 ) -> CycleResult:
     """`should_stop()` is asked just before the master is closed and just before the toggle: true (the
     caller hung up, or the claim is no longer live) ends the cycle with nothing toggled.
+
+    `own_uploads`: the holder's stated ~/Uploads window (power_cycle's own_upload), given to the check
+    and stated in the steps every time.
 
     The claim's `allow_unoffered` (never an argument) lets the check and the boot id reads reach a
     welland Pi the site does not offer."""
@@ -185,7 +189,14 @@ async def power_cycle(
     is_tt = board.site == "tinytapeout"
     allow = claim.allow_unoffered
 
-    verdict = await inuse_check(board, ssh, sites, claim, clock=clock, sleep=sleep, allow_unoffered=allow)
+    if own_uploads is not None:
+        steps.append(
+            f"your upload window as stated: {inuse._window_text((own_uploads.lo_s, own_uploads.hi_s))} when the call "
+            "arrived; only ~/Uploads changes inside it are left out"
+        )
+    verdict = await inuse_check(
+        board, ssh, sites, claim, clock=clock, sleep=sleep, allow_unoffered=allow, own_uploads=own_uploads
+    )
     has_override = (claim.override_reason or "").strip() != ""
     # Only an unknown verdict can be overridden, never "in use" (nor anything unexpected), and only by an
     # override the user gave for unknown: one given for "in use" or an idle claim does not stretch to it.

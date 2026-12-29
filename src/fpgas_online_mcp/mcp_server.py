@@ -10,12 +10,13 @@ failure) so errors reach the agent as results, never as protocol errors or trace
 import os
 import socket
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from . import __version__, client, paths
 from . import guide as pages
@@ -61,6 +62,35 @@ ClaimArg = Annotated[
     str | None,
     Field(description="Your claim_id from claim_board. Optional in this session; pass it after a restart."),
 ]
+
+
+class UploadWindow(BaseModel):
+    """Your own last upload to (or delete in) ~/Uploads on this board's host, as times on your clock."""
+
+    start: AwareDatetime = Field(description="When your upload began (a delete: its time), with its time zone")
+    end: AwareDatetime = Field(description="When it ended (a delete: the same time), with its time zone")
+
+
+OwnUploadArg = Annotated[
+    UploadWindow | None,
+    Field(
+        description="Only when your own upload or delete in ~/Uploads is under 5 minutes old: its start and end "
+        "(take `date -Is` before and after). The in-use check then leaves out the ~/Uploads changes inside that "
+        "window, and only those; any other recent change still reads in use. Inside your claim, at most "
+        "120 s long."
+    ),
+]
+
+
+def own_upload_ages(window: UploadWindow, now: datetime) -> list[float]:
+    """[the end's age, the start's age] in seconds at `now`: what the broker is sent (ages, so that its clock need
+    not agree with yours). ValueError for an end before the start or in the future."""
+    lo, hi = (now - window.end).total_seconds(), (now - window.start).total_seconds()
+    if window.end < window.start:
+        raise ValueError("own_upload: end is before start")
+    if lo < 0:
+        raise ValueError("own_upload: end is in the future")
+    return [lo, hi]
 
 
 def holder_label() -> str:
@@ -307,8 +337,16 @@ def build_server(fe: Frontend) -> MCPServer:
             "run", max_bytes=RUN_LIMIT, board=board, command=command, claim_id=claim_id, timeout_s=timeout_s
         )
 
-    async def power_cycle(board: BoardArg, claim_id: ClaimArg = None) -> CallToolResult:
-        return await fe.tool("power_cycle", board=board, claim_id=claim_id)
+    async def power_cycle(
+        board: BoardArg, claim_id: ClaimArg = None, own_upload: OwnUploadArg = None
+    ) -> CallToolResult:
+        ages = None
+        if own_upload is not None:
+            try:
+                ages = own_upload_ages(own_upload, datetime.now(UTC))
+            except ValueError as e:
+                return _result(str(e), is_error=True)
+        return await fe.tool("power_cycle", board=board, claim_id=claim_id, own_upload_ages=ages)
 
     async def cycle_port(
         switch: Annotated[int, Field(ge=1, description="The switch's number (switch_ports)")],
@@ -451,7 +489,8 @@ def build_server(fe: Frontend) -> MCPServer:
             "override_reason (only if the user agrees) and this cycles it, never one that reads in use; it is "
             "then back only on a boot younger than the toggle. Refused (held) while a board of the same Pi is held "
             "from visitors, unless the claim was taken with override_reason while that hold ran, the user having "
-            "agreed. Slow: the check (up to 3 minutes on Tiny "
+            "agreed. A ~/Uploads change under 5 minutes old reads in use, your own too, unless you state your "
+            "upload's window in own_upload. Slow: the check (up to 3 minutes on Tiny "
             "Tapeout) plus up to 5 minutes waiting for the board, so allow about 8 minutes.",
             _hints(False, True, False, destructive=True, title="Power-cycle a board"),
         ),

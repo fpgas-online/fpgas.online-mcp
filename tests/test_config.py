@@ -68,9 +68,9 @@ def test_the_script_reads_config_toml(own_config_dir):
 def test_every_window_in_the_script_is_win():
     """tmux clients, tmux windows, ssh terminals, ~/Uploads and sftp-server all use the one `win`."""
     s = inuse.remote_script(300)
-    for needle in ('-v win="$win"', '"$tmin" -lt "$win"', '[ "$v" -lt "$win" ]', "et[q] >= win"):
+    for needle in ('-v win="$win"', '"$tmin" -lt "$win"', '[ "$v" -lt "$win" ]', "et[q] >= win", '"$umin" -lt "$win"'):
         assert needle in s, needle
-    assert s.count('-v win="$win"') == 2
+    assert s.count('-v win="$win"') == 3  # tmux windows, sftp-server, the list of ~/Uploads changes
 
 
 async def test_a_bad_config_makes_the_check_unknown(own_config_dir):

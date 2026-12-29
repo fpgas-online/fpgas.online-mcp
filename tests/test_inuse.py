@@ -177,31 +177,87 @@ async def test_signals_capped():
     assert len(v.signals) == 10 and all(len(s) <= 200 for s in v.signals)
 
 
-# --- holder discount (ssh) ---------------------------------------------------------------------
+# --- a caller's own ~/Uploads changes (issue 58) ---------------------------------------------------------
+
+UP = "active: ~/Uploads change, {newest} s ago"
+UP_SIGNAL = "board says: ~/Uploads change, {newest} s ago"
 
 
-async def test_holder_uploads_ignored():
-    out = script_out("in use", "active: ~/Uploads change, 100 s ago")
-    v = await inuse.check(board(), FakeSsh(out), None, claim(600), now=lambda: NOW)
-    assert v.verdict == "idle" and "ignored" in v.signals[0]
+def listed(*ages):
+    return f"changes in ~/Uploads under 300 s (s ago): {' '.join(map(str, ages))}"
 
 
-async def test_uploads_older_than_claim_still_counts():
-    out = script_out("in use", "active: ~/Uploads change, 700 s ago")
-    v = await inuse.check(board(), FakeSsh(out), None, claim(600), now=lambda: NOW)
-    assert v.verdict == "in use"
+def own(lo, hi):
+    """A stated window whose ages hold at the script: the check's clock below never moves."""
+    return inuse.OwnUploads(lo, hi, at=100.0)
 
 
-async def test_no_claim_no_discount():
-    out = script_out("in use", "active: ~/Uploads change, 100 s ago")
-    v = await inuse.check(board(), FakeSsh(out), None, None, now=lambda: NOW)
-    assert v.verdict == "in use" and v.signals == ["board says: ~/Uploads change, 100 s ago"]
+async def check_own(out, window=None, c=None, **kw):
+    return await inuse.check(board(), FakeSsh(out), None, c, clock=lambda: 100.0, now=lambda: NOW,
+                             own_uploads=window, **kw)  # fmt: skip
 
 
-async def test_another_login_not_ignored_for_holder():
-    out = script_out("in use", "active: ~/Uploads change, 100 s ago", "active: 1 command(s) running for another login")
-    v = await inuse.check(board(), FakeSsh(out), None, claim(600), now=lambda: NOW)
-    assert v.verdict == "in use" and v.signals[0] == "board says: 1 command(s) running for another login"
+async def test_a_claim_alone_leaves_no_uploads_change_out():
+    out = script_out("in use", UP.format(newest=100), listed(100))
+    v = await check_own(out, c=claim(600))
+    assert v.verdict == "in use" and v.signals == [UP_SIGNAL.format(newest=100), inuse.OWN_UPLOADS_HINT]
+
+
+async def test_no_window_counts_the_change_and_says_how_to_state_it():
+    v = await check_own(script_out("in use", UP.format(newest=100), listed(100)))
+    assert v.verdict == "in use" and v.signals == [UP_SIGNAL.format(newest=100), inuse.OWN_UPLOADS_HINT]
+
+
+async def test_changes_inside_the_window_are_left_out_and_the_window_is_stated():
+    v = await check_own(script_out("in use", UP.format(newest=60), listed(60, 75)), own(60, 75))
+    assert v.verdict == "idle", v.signals
+    assert v.signals[0] == "your upload window at the check: 60-75 s ago (±5 s)"
+    assert v.signals[1] == "left out as yours: ~/Uploads change(s) 60, 75 s ago, inside your upload window"
+
+
+async def test_an_earlier_change_than_yours_is_in_use():
+    """A visitor's upload before the caller's: the newest change is the caller's, the earlier one is not."""
+    v = await check_own(script_out("in use", UP.format(newest=60), listed(60, 220)), own(55, 70))
+    assert v.verdict == "in use" and UP_SIGNAL.format(newest=60) in v.signals
+    assert "~/Uploads change(s) 220 s ago are outside your upload window" in v.signals
+
+
+async def test_a_change_younger_than_yours_is_in_use():
+    v = await check_own(script_out("in use", UP.format(newest=30), listed(30, 100)), own(95, 105))
+    assert v.verdict == "in use" and "~/Uploads change(s) 30 s ago are outside your upload window" in v.signals
+
+
+@pytest.mark.parametrize(
+    ("ages", "mine"),
+    [((95,), True), ((94,), False), ((125,), True), ((126,), False), ((95, 125), True), ((95, 126), False)],
+)
+def test_the_slack_is_five_seconds_each_side(ages, mine):
+    out = script_out("in use", UP.format(newest=min(ages)), listed(*ages))
+    verdict, _ = inuse.parse_script_output(out, (100.0, 120.0))
+    assert (verdict == "idle") == mine
+
+
+@pytest.mark.parametrize(
+    ("extra", "why"),
+    [
+        ((), "could not be read"),  # no list
+        (("changes in ~/Uploads under 300 s (s ago): ?",), "could not be read"),  # the script's awk failed
+        ((listed(*range(60, 80)) + " and more",), "could not be read"),  # a cut list
+        ((listed(60), listed(60)), "could not be read"),  # two lists
+        ((listed(61, 62),), "disagrees with the newest change"),
+        (("changes in ~/Uploads under 300 s (s ago): 60 x",), "could not be read"),
+    ],
+)
+async def test_any_doubt_about_the_list_takes_nothing_as_yours(extra, why):
+    v = await check_own(script_out("in use", UP.format(newest=60), *extra), own(55, 70))
+    assert v.verdict == "in use" and UP_SIGNAL.format(newest=60) in v.signals
+    assert any(why in s for s in v.signals), v.signals
+
+
+async def test_another_login_still_counts_beside_your_own_upload():
+    out = script_out("in use", UP.format(newest=60), listed(60), "active: 1 command(s) running for another login")
+    v = await check_own(out, own(55, 70))
+    assert v.verdict == "in use" and "board says: 1 command(s) running for another login" in v.signals
 
 
 @pytest.mark.parametrize(
@@ -213,28 +269,64 @@ async def test_another_login_not_ignored_for_holder():
         "  could not find your own login in the process list",
     ],
 )
-async def test_discount_does_not_hide_unknown(marker):
-    out = script_out("in use", marker, "active: ~/Uploads change, 100 s ago")
-    v = await inuse.check(board(), FakeSsh(out), None, claim(600), now=lambda: NOW)
+async def test_your_own_upload_does_not_hide_unknown(marker):
+    v = await check_own(script_out("in use", marker, UP.format(newest=60), listed(60)), own(55, 70))
     assert v.verdict == "unknown"
 
 
 async def test_truncated_never_idle():
-    out = "you: 1 port 2\n[… 9000 bytes omitted …]\nactive: ~/Uploads change, 100 s ago\nverdict: in use\n"
+    out = "you: 1 port 2\n[… 9000 bytes omitted …]\n" + UP.format(newest=60) + "\n" + listed(60) + "\nverdict: in use\n"
     ssh = FakeSsh(out)
     ssh.result = RunResult(0, out, True, False)
-    v = await inuse.check(board(), ssh, None, claim(600), now=lambda: NOW)
+    v = await inuse.check(board(), ssh, None, None, clock=lambda: 100.0, own_uploads=own(55, 70))
     assert v.verdict == "in use" and inuse.TRUNCATED in v.signals
+    assert UP_SIGNAL.format(newest=60) in v.signals  # nothing is left out of truncated output, the window or not
     ssh.result = RunResult(0, script_out("idle"), True, False)
     v = await inuse.check(board(), ssh, None, None, now=lambda: NOW)
     assert v.verdict == "unknown" and inuse.TRUNCATED in v.signals
 
 
-@pytest.mark.parametrize("c", [claim(expires_in_s=-1), claim(board_id="welland:other")])
-async def test_not_live_claim_no_discount(c):
-    out = script_out("in use", "active: ~/Uploads change, 100 s ago")
-    v = await inuse.check(board(), FakeSsh(out), None, c, now=lambda: NOW)
-    assert v.verdict == "in use" and "not a live claim on this board" in v.signals[0]
+async def test_the_window_is_stated_when_nothing_is_left_out():
+    v = await check_own(script_out("idle"), own(55, 70))
+    assert v.verdict == "idle" and v.signals[0] == "your upload window at the check: 55-70 s ago (±5 s)"
+
+
+async def test_the_window_moves_with_the_time_until_the_script_ran():
+    """The window's ages are at the request; the script read its clock between sending and its answer."""
+    assert inuse.OwnUploads(10, 20, at=0.0).at_script(3.0, 7.0) == (13.0, 27.0)
+    times = iter([100.0, 104.0])  # sent, received
+    out = script_out("in use", UP.format(newest=29), listed(29))
+    v = await inuse.check(board(), FakeSsh(out), None, None, clock=lambda: next(times),
+                          own_uploads=inuse.OwnUploads(10, 20, at=100.0))  # fmt: skip
+    assert v.verdict == "idle", v.signals  # 29 <= 20 + 4 + 5
+    times = iter([100.0, 104.0])
+    out = script_out("in use", UP.format(newest=30), listed(30))
+    v = await inuse.check(board(), FakeSsh(out), None, None, clock=lambda: next(times),
+                          own_uploads=inuse.OwnUploads(10, 20, at=100.0))  # fmt: skip
+    assert v.verdict == "in use"
+
+
+@pytest.mark.parametrize(
+    ("lo", "hi", "claim_age", "why"),
+    [
+        (True, 10, 600, "finite numbers"),
+        ("1", 10, 600, "finite numbers"),
+        (float("nan"), 10, 600, "finite numbers"),
+        (1, float("inf"), 600, "finite numbers"),
+        (-1, 10, 600, "not in the future"),
+        (20, 10, 600, "end after it starts"),
+        (0, 121, 600, "at most 120 s"),
+        (500, 606, 600, "inside your claim"),
+    ],
+)
+def test_a_window_out_of_bounds_is_refused(lo, hi, claim_age, why):
+    with pytest.raises(ValueError, match=why):
+        inuse.own_uploads(lo, hi, 0.0, claim_age)
+
+
+def test_a_window_at_its_bounds_is_taken():
+    assert inuse.own_uploads(0, 120, 7.0, 600) == inuse.OwnUploads(0.0, 120.0, 7.0)
+    assert inuse.own_uploads(500, 605, 7.0, 600).hi_s == 605.0
 
 
 async def test_idle_lists_other_connections_and_in_use_lists_tmux_client():
@@ -276,10 +368,10 @@ async def test_idle_tmux_windows_are_signals_on_other_verdicts_too():
     assert v.verdict == "unknown" and v.signals == ["board says: missing tool on host: ss", *IDLE_WINDOW_SIGNALS]
 
 
-async def test_holder_discount_keeps_idle_tmux_windows():
-    out = script_out("in use", IDLE_WINDOWS, "active: ~/Uploads change, 100 s ago")
-    v = await inuse.check(board(), FakeSsh(out), None, claim(600), now=lambda: NOW)
-    assert v.verdict == "idle" and v.signals[1:] == IDLE_WINDOW_SIGNALS and "ignored" in v.signals[0]
+async def test_your_own_upload_left_out_keeps_idle_tmux_windows():
+    out = script_out("in use", IDLE_WINDOWS, UP.format(newest=60), listed(60))
+    v = await check_own(out, own(55, 70))
+    assert v.verdict == "idle" and v.signals[2:] == IDLE_WINDOW_SIGNALS and "left out as yours" in v.signals[1]
 
 
 async def test_idle_verdict_keeps_connections_before_at_most_three_idle_windows():
@@ -475,13 +567,18 @@ async def test_tt_in_use_beats_unknown_and_site_signals_come_first():
     assert v.signals == ["1 serial client(s) connected", "board says: missing tool on host: ss"]
 
 
-async def test_tt_holder_discount_on_the_pi_uses_the_tt_claim():
-    ssh = FakeSsh(script_out("in use", "active: ~/Uploads change, 100 s ago"))
-    v, _, _ = await run_tt(tt("loaded"), ssh=ssh, c=ttc("loaded"))
-    assert v.verdict == "idle" and any("ignored the claim holder's own ~/Uploads" in s for s in v.signals)
-    v, _, _ = await run_tt(tt("loaded"), ssh=ssh, c=claim(board_id="welland:pi-sw2-p7"))  # not this board's claim
-    assert v.verdict == "in use"
-    assert v.signals.count("claim c-1 is not a live claim on this board; nothing discounted") == 1
+async def test_tt_board_your_own_upload_on_its_pi_needs_the_window():
+    ssh = FakeSsh(script_out("in use", UP.format(newest=60), listed(60)))
+    v, _, _ = await run_tt(tt("loaded"), ssh=ssh, c=ttc("loaded"))  # the claim alone: nothing left out
+    assert v.verdict == "in use" and inuse.OWN_UPLOADS_HINT in v.signals
+    ft = FakeTime()
+    sites = FakeSites(tt("loaded"))
+    # the site rule's re-reads ran first on this fake clock (21 s), so by the script the change is 81 s old
+    ssh = FakeSsh(script_out("in use", UP.format(newest=81), listed(81)))
+    v = await inuse.check(board("tinytapeout", "fpga-2"), ssh, sites, ttc("loaded"), clock=ft, sleep=ft.sleep,
+                          now=lambda: NOW, own_uploads=inuse.OwnUploads(55, 70, at=ft()))  # fmt: skip
+    assert v.verdict == "idle" and any("left out as yours" in s for s in v.signals), v.signals
+    assert "your upload window at the check: 76-91 s ago (±5 s)" in v.signals
 
 
 async def test_tt_stale_unknown():
@@ -746,3 +843,9 @@ async def test_a_bad_config_makes_a_tt_check_unknown_even_when_the_site_says_idl
     v, _, _ = await run_tt(tt("loaded"), tt("loaded"))
     assert v.verdict == "unknown"
     assert any("config.toml" in s for s in v.signals)
+
+
+def test_a_stated_window_never_turns_an_in_use_without_signals_into_idle():
+    """The window's own note is no reason for idle: only a change actually left out is."""
+    verdict, _ = inuse.parse_script_output(script_out("in use", listed(60)), (55.0, 70.0))
+    assert verdict != "idle"
