@@ -15,12 +15,52 @@ printf '%s\n' "$conns" | awk -v ip="$me_ip" -v port="$me_port" '
   NF { p=$4; sub(/^\[/,"",p); sub(/\]:/,":",p); want=ip ":" port
     if (substr(p, length(p)-length(want)+1) != want) print "  " p }' || cannot "ssh connections (awk failed)"
 
+# a caller's own web terminal, proven by a nonce it typed there (`tmux set-option -p @fo_self <nonce>`) and put
+# between these quotes: its client, terminal and pane are left out only if every check below holds, else nothing is
+# (the in-use page, "Leaving out your own web terminal")
+self=''
+logins=$(ps -A -o pid=,ppid=,etimes=,args=) || cannot "commands of other logins (ps failed)"
+given=$self; mine=; my_s=; my_t=; my_p=
+case "$self" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) self= ;; esac
+[ "${#self}" -ge 16 ] && [ "${#self}" -le 64 ] || self=
+if [ -n "$self" ]; then
+  sp=$(tmux list-panes -a -F '#{pane_id}|#{pane_tty}|#{@login}|#{@fo_self}' 2>&1) || sp=
+  sg=$(tmux list-sessions -F '#{session_name}|#{session_group}|#{session_attached}' 2>&1) || sg=
+  sc=$(tmux list-clients -F '#{client_pid}|#{client_tty}|#{session_name}' 2>&1) || sc=
+  mine=$(printf '%s\n---\n%s\n---\n%s\n---\n%s\n' "$sp" "$sg" "$sc" "$logins" | awk -v n="$self" '
+    $0 == "---" { part++; next }
+    part == 0 { k=split($0, f, "|"); if (k == 4 && f[4] == n && !(f[1] in seen)) { seen[f[1]]=1; c++; ptty=f[2]; s=f[3] }
+                next }
+    part == 1 { k=split($0, f, "|"); if (k == 3) { grp[f[1]]=f[2]; att[f[1]]=f[3] }; next }
+    part == 2 { k=split($0, f, "|"); if (k == 3 && s != "" && f[3] == s) { cc++; cpid=f[1]; ctty=f[2] }; next }
+    { pp[$1]=$2; a=$0; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +/, "", a); args[$1]=a }
+    END {
+      if (c != 1) { print "no " (c+0) " panes carry the nonce"; exit }
+      if (s !~ /^[A-Za-z0-9_-]+$/) { print "no its window names no login session"; exit }
+      if (grp[s] != "default") { print "no its session is not in the group of default"; exit }
+      if (att[s] != 1 || cc != 1) { print "no its session has " (cc+0) " clients"; exit }
+      if (ctty !~ /^\/dev\/pts\/[0-9]+$/ || ptty !~ /^\/dev\/pts\/[0-9]+$/) { print "no no terminal for its client or pane"; exit }
+      t=substr(ctty, 6); l=args[pp[cpid]]
+      if (l !~ /^sshd(-session)?: [^ @]+@/) { print "no its client was not started by an ssh login"; exit }
+      sub(/^[^@]*@/, "", l); sub(/ .*/, "", l); m=split(l, ts, ","); ok=0
+      for (i=1; i<=m; i++) if (ts[i] == t) ok=1
+      if (!ok) { print "no that login is not on the terminal of its client"; exit }
+      print "ok " s " " t " " substr(ptty, 6) }') || mine="no the check failed (awk)"
+fi
+case "$mine" in
+  "ok "*) set -- $mine; my_s=$2; my_t=$3; my_p=$4
+          printf 'left out as yours: tmux client /dev/%s (session %s), ssh terminal %s, its pane %s\n' "$my_t" "$my_s" "$my_t" "$my_p" ;;
+  "no "*) printf 'yours: nothing left out (%s)\n' "${mine#no }" ;;
+  *) [ -n "$given" ] && echo "yours: nothing left out (the nonce is not of the form [A-Za-z0-9]{16,64})" ;;
+esac
+
 t=$(tmux list-clients -F '#{client_activity} #{client_tty} #{session_name}' 2>&1) || {
   case "$t" in
     *"no server running"*|*"error connecting"*"(No such file or directory)"*) printf 'tmux: no clients (%s)\n' "$t" ;;
     *) printf 'tmux: unexpected: %s\n' "$t"; unknown=1 ;;
   esac
   t=; }
+if [ -n "$my_t" ]; then u=$(printf '%s\n' "$t" | awk -v x="/dev/$my_t" '$2 != x') && t=$u; fi
 echo "tmux clients:"
 printf '%s\n' "$t" | awk -v now="$now" 'NF { print "  " $2, $3, "idle", now-$1, "s" }' || cannot "tmux clients (awk failed)"
 tmin=$(printf '%s\n' "$t" | awk -v now="$now" 'NF { i=($1 ~ /^[0-9]+$/ && $1 > 0) ? now-$1 : 0; if (m=="" || i<m) m=i } END { print m }') ||
@@ -32,7 +72,9 @@ tmin=$(printf '%s\n' "$t" | awk -v now="$now" 'NF { i=($1 ~ /^[0-9]+$/ && $1 > 0
 # its session had a key press in the last $win s (#{session_activity}: key presses and attaching
 # move it, output does not), or when tmux gives no such time; otherwise it is listed as idle with
 # the minutes since the last key press
-pp=$(tmux list-panes -a -F '#{?pane_dead,,#{pane_pid} #{session_activity} #{pane_current_command}}' 2>&1) || {
+pf='#{pane_pid} #{session_activity} #{pane_current_command}'
+[ -n "$my_s" ] && pf="#{?#{==:#{session_name},$my_s},,$pf}"
+pp=$(tmux list-panes -a -F "#{?pane_dead,,$pf}" 2>&1) || {
   case "$pp" in
     *"no server running"*|*"error connecting"*"(No such file or directory)"*) ;;
     *) cannot "tmux windows ($pp)" ;;
@@ -70,14 +112,16 @@ wu=$(who -u) || cannot "ssh terminals (who failed)"
 # its panes nothing is left out
 pt=$(tmux list-panes -a -F '#{pane_tty} #{pane_current_command} #{pane_start_command}' 2>&1) || pt=
 # one awk program for both lists (mode kept: the who lines that stay; mode left: the panes left out)
-hp='!rest { if ($0 == "---") { rest=1; next }
+hp='BEGIN { n=split(drop, d, " "); for (i=1; i<=n; i++) mine[d[i]]=1 }
+  !rest { if ($0 == "---") { rest=1; next }
           if ($1 ~ /^\/dev\/pts\/[0-9]+$/ && $2 == "tail" && index($0, "/usr/share/fpgas-online-setup-pi/tmux-help") &&
               index($0, "exec tail -f /dev/null")) pane[substr($1, 6)]=1
           next }
   { for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break; out=(k<=NF && ($k in pane))
-    if (mode == "kept" && !out) print; if (mode == "left" && out) printf " %s %s", $k, $NF }'
-kept=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=kept "$hp") || { cannot "ssh terminals (awk failed)"; kept=$wu; }
-left=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=left "$hp") || cannot "ssh terminals (awk failed)"
+    if (mode == "kept" && !out && !(k<=NF && ($k in mine))) print; if (mode == "left" && out) printf " %s %s", $k, $NF }'
+drop=; [ -n "$my_t" ] && drop="$my_t $my_p"
+kept=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=kept -v drop="$drop" "$hp") || { cannot "ssh terminals (awk failed)"; kept=$wu; }
+left=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=left -v drop= "$hp") || cannot "ssh terminals (awk failed)"
 [ -n "$left" ] && printf 'left out of ssh terminals, the help window (setup-pi):%s\n' "$left"
 # sshd names the terminals of each login (`sshd-session: pi@pts/0`). For one that who does not list, the
 # terminal's access time says when somebody last typed there, as it does for who
@@ -92,6 +136,7 @@ w=$(printf '%s\n' "$kept" | awk '{ for (k=1; k<=NF; k++) if ($k ~ /^pts\//) brea
   i=0; if ($j=="old") i=999999; else if ($j ~ /:/) { split($j,a,":"); i=a[1]*3600+a[2]*60 }
   print i, $k, $NF }') || cannot "ssh terminals (awk failed)"
 for tty in $lost; do
+  case " $drop " in *" $tty "*) continue ;; esac
   at=$(stat -c %X "/dev/$tty") && at=$((now - at)) || at='?'
   w=$(printf '%s\n%s %s (not-in-who)' "$w" "$at" "$tty")
 done
@@ -116,7 +161,6 @@ printf 'newest change in ~/Uploads: %s s ago\n' "${umin:-none}"
 # sftp-server older than 5 min (an idle file-transfer session, not a running command). All users'
 # processes: `ssh host 'sudo flash...'` runs as root
 echo "commands running for other logins:"
-logins=$(ps -A -o pid=,ppid=,etimes=,args=) || cannot "commands of other logins (ps failed)"
 procs=$(printf '%s\n' "$logins" | awk -v me="$$" -v win="$win" '
   { pid=$1; ppid[pid]=$2; et[pid]=$3; a=$0; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +/,"",a); args[pid]=a }
   END { r=me; n=0
