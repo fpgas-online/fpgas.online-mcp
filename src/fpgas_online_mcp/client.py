@@ -21,6 +21,11 @@ __all__ = ["BrokerClient", "BrokerError", "connect", "ignored_option", "version_
 START_TIMEOUT_S = 30.0
 STOP_TIMEOUT_S = 5.0
 POLL_S = 0.05
+# The longest a client waits for the start-up lock. Its holder keeps it for at most a replacement: up to STOP_TIMEOUT_S
+# for the old broker's socket to go, then up to START_TIMEOUT_S for its own broker to answer; 5 s more is margin. A
+# holder that keeps it longer is hung (a dead one frees it: the kernel releases a flock), and waiting on would stop
+# every client of this user, so the wait fails instead, naming the lock.
+LOCK_TIMEOUT_S = STOP_TIMEOUT_S + START_TIMEOUT_S + 5.0
 
 
 class BrokerClient:
@@ -173,17 +178,30 @@ def _running(pid: int) -> bool:
 
 
 @contextlib.asynccontextmanager
-async def _start_lock():
-    """The start-up lock (`broker.lock`): whoever holds it may start a broker, and nobody else may."""
+async def _start_lock(wait: bool = True):
+    """The start-up lock (`broker.lock`): whoever holds it may start a broker, and nobody else may. A flock, so the
+    kernel frees it when its holder dies. Yields whether it is held: always with `wait`; without, only if it was free
+    at once."""
     lock_fd = os.open(runtime_dir() / "broker.lock", os.O_CREAT | os.O_RDWR, 0o600)
     try:
+        held = True
+        deadline = asyncio.get_running_loop().time() + LOCK_TIMEOUT_S
         while True:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
+                if not wait:
+                    held = False
+                    break
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise BrokerError(
+                        "start_failed",
+                        f"another process has held the broker's start-up lock ({runtime_dir() / 'broker.lock'}) for "
+                        f"over {LOCK_TIMEOUT_S:.0f} s, longer than any start takes; it may be hung. Tell the user",
+                    ) from None
                 await asyncio.sleep(POLL_S)
-        yield
+        yield held
     finally:
         os.close(lock_fd)
 
@@ -275,18 +293,21 @@ async def connect(holder: str, spawn: bool = True) -> BrokerClient:
     if version_tuple(__version__) > version_tuple(client.broker_version):
         # The start-up lock is held from the request to stop until our own broker answers: a client that finds no
         # broker in between waits for it and then finds ours, so an older one cannot start its own there (issue 63).
-        async with _start_lock():
-            try:
-                await client.call("shutdown_if_idle")
-            except BrokerError as e:
-                if e.code != "busy":
+        # Taken only if free at once: while another client holds it (starting or replacing a broker), our open
+        # connection makes its replacement busy anyway, so we keep the older broker rather than wait on a holder.
+        async with _start_lock(wait=False) as held:
+            if held:
+                try:
+                    await client.call("shutdown_if_idle")
+                except BrokerError as e:
+                    if e.code != "busy":
+                        await client.close()
+                        raise
+                    # Busy: keep using the older broker; it restarts when it is idle and someone newer connects.
+                else:
                     await client.close()
-                    raise
-                # Busy: keep using the older broker; it restarts when it is idle and someone newer connects.
-            else:
-                await client.close()
-                await _wait_gone()
-                client = await _identify(await _start_locked(holder))
+                    await _wait_gone()
+                    client = await _identify(await _start_locked(holder))
     if client.broker_protocol != PROTOCOL:
         await client.close()
         raise _protocol_error(client)
