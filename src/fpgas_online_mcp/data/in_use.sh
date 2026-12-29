@@ -62,13 +62,32 @@ printf 'tmux windows running a program, idle (no key press for %s s):\n' "$win"
 # terminal logins: find the pts/N field, then the idle field (the last one that looks like
 # `.`, `old`, H:MM or `?`, which is who's own "not known"; the login time is earlier on the line)
 wu=$(who -u) || cannot "ssh terminals (who failed)"
+# tmux records each of its panes as a login too (who: `pts/1 ... (tmux(1868).%0)`). The help window that
+# setup-pi's login makes after a boot (a pane started as `cat .../fpgas-online-setup-pi/tmux-help; exec tail
+# -f /dev/null`, never typed into) would read as a terminal used at that login. A terminal that tmux itself
+# lists as that pane, still running its tail, is left out; the host text alone proves nothing, and every
+# other pane stays: a pane typed into by `tmux send-keys` has no client of its own. When tmux cannot list
+# its panes nothing is left out
+pt=$(tmux list-panes -a -F '#{pane_tty} #{pane_current_command} #{pane_start_command}' 2>&1) || pt=
+help='/usr/share/fpgas-online-setup-pi/tmux-help'
+kept=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v help="$help" '
+  !rest { if ($0 == "---") { rest=1; next }
+          if ($1 ~ /^\/dev\/pts\/[0-9]+$/ && $2 == "tail" && index($0, help)) pane[substr($1, 6)]=1; next }
+  { for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break; if (!(k<=NF && ($k in pane))) print }') || {
+  cannot "ssh terminals (awk failed)"; kept=$wu; }
+left=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v help="$help" '
+  !rest { if ($0 == "---") { rest=1; next }
+          if ($1 ~ /^\/dev\/pts\/[0-9]+$/ && $2 == "tail" && index($0, help)) pane[substr($1, 6)]=1; next }
+  { for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break; if (k<=NF && ($k in pane)) printf " %s %s", $k, $NF }') ||
+  cannot "ssh terminals (awk failed)"
+[ -n "$left" ] && printf 'left out of ssh terminals, the help window (setup-pi):%s\n' "$left"
 # sshd names the terminals of each login (`sshd-session: pi@pts/0`). For one that who does not list, the
 # terminal's access time says when somebody last typed there, as it does for who
 lost=$(printf '%s\n---\n%s\n' "$wu" "$all" | awk '
   !rest { if ($0 == "---") rest=1; for (k=1; k<=NF; k++) if ($k ~ /^pts\//) seen[$k]=1; next }
   $2 ~ /^sshd(-session)?:$/ && $3 ~ /@pts\// { s=$3; sub(/^[^@]*@/,"",s); n=split(s,a,",")
     for (k=1; k<=n; k++) if (!(a[k] in seen)) print a[k] }') || cannot "ssh terminals (awk failed)"
-w=$(printf '%s\n' "$wu" | awk '{ for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break
+w=$(printf '%s\n' "$kept" | awk '{ for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break
   if (k>NF) next
   for (j=NF; j>k; j--) if ($j ~ /^(\.|\?|old|[0-9]+:[0-9]+)$/) break
   if (j<=k || $j == "?") { print "? " $k " " $NF; next }
