@@ -69,17 +69,15 @@ wu=$(who -u) || cannot "ssh terminals (who failed)"
 # other pane stays: a pane typed into by `tmux send-keys` has no client of its own. When tmux cannot list
 # its panes nothing is left out
 pt=$(tmux list-panes -a -F '#{pane_tty} #{pane_current_command} #{pane_start_command}' 2>&1) || pt=
-help='/usr/share/fpgas-online-setup-pi/tmux-help'
-kept=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v help="$help" '
-  !rest { if ($0 == "---") { rest=1; next }
-          if ($1 ~ /^\/dev\/pts\/[0-9]+$/ && $2 == "tail" && index($0, help)) pane[substr($1, 6)]=1; next }
-  { for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break; if (!(k<=NF && ($k in pane))) print }') || {
-  cannot "ssh terminals (awk failed)"; kept=$wu; }
-left=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v help="$help" '
-  !rest { if ($0 == "---") { rest=1; next }
-          if ($1 ~ /^\/dev\/pts\/[0-9]+$/ && $2 == "tail" && index($0, help)) pane[substr($1, 6)]=1; next }
-  { for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break; if (k<=NF && ($k in pane)) printf " %s %s", $k, $NF }') ||
-  cannot "ssh terminals (awk failed)"
+# one awk program for both lists (mode kept: the who lines that stay; mode left: the panes left out)
+hp='!rest { if ($0 == "---") { rest=1; next }
+          if ($1 ~ /^\/dev\/pts\/[0-9]+$/ && $2 == "tail" && index($0, "/usr/share/fpgas-online-setup-pi/tmux-help") &&
+              index($0, "exec tail -f /dev/null")) pane[substr($1, 6)]=1
+          next }
+  { for (k=1; k<=NF; k++) if ($k ~ /^pts\//) break; out=(k<=NF && ($k in pane))
+    if (mode == "kept" && !out) print; if (mode == "left" && out) printf " %s %s", $k, $NF }'
+kept=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=kept "$hp") || { cannot "ssh terminals (awk failed)"; kept=$wu; }
+left=$(printf '%s\n---\n%s\n' "$pt" "$wu" | awk -v mode=left "$hp") || cannot "ssh terminals (awk failed)"
 [ -n "$left" ] && printf 'left out of ssh terminals, the help window (setup-pi):%s\n' "$left"
 # sshd names the terminals of each login (`sshd-session: pi@pts/0`). For one that who does not list, the
 # terminal's access time says when somebody last typed there, as it does for who

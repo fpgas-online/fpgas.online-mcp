@@ -439,6 +439,7 @@ def test_a_person_beside_the_help_pane_is_still_in_use(scratch, awk):
         "/dev/pts/1 bash -l\n",  # a person's own window (a pane typed into, perhaps by tmux send-keys)
         f"/dev/pts/1 bash {HELP_START}\n",  # the help window respawned as a shell
         "/dev/pts/1 tail tail -f /var/log/syslog\n",  # a tail somebody started
+        "/dev/pts/1 tail tail -f /usr/share/fpgas-online-setup-pi/tmux-help\n",  # somebody's tail of the help file
         f"/dev/pts/7 tail {HELP_START}\n",  # the help pane is another terminal: pts/1 only claims to be tmux's
         "",  # tmux lists no pane
     ],
