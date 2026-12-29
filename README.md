@@ -71,7 +71,7 @@ verified), so expect only the HTTPS parts to work there.
 
 | Tool | What it does |
 | --- | --- |
-| `guide` | The skill text: sites, sharing rules, topics |
+| `guide` | The skill text, each topic whole (never cut): sites, sharing rules, topics |
 | `list_boards` | All boards of all sites, one dense row each (condition, last seen) plus local claims; filter by site, condition or type |
 | `board_status` | One board's facts (for a Tiny Tapeout board, the welland Pi it is plugged into; for a welland Pi, its boot check, boards, fleet page and switch port) and the live in-use check (idle / in use / unknown) |
 | `claim_board` | Claim a board (30 min default, 240 max); runs the in-use check first; renews with `claim_id`. A Tiny Tapeout board's claim holds the welland Pi it was on when claimed (no one can claim that Pi meanwhile); if the board moves, `connect`, `run` and `power_cycle` refuse until you claim it again |

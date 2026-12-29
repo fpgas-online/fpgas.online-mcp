@@ -1,7 +1,11 @@
-"""The `guide` tool's text, condensed from the stage 1 skill files shipped in the package.
+"""The `guide` tool's text: the skill files shipped in the package, each topic whole.
 
 The wheel carries `skills/fpgas-online/**` as `fpgas_online_mcp/skill/` (pyproject force-include);
 a source checkout reads the repo's `skills/fpgas-online/` directly. One source of truth.
+
+The front end answers `guide` itself with `text`, the whole page: nothing is left out. `fitted` is the
+broker's `guide` op as it was, cut to LIMIT at a paragraph with a note saying where the rest is, for a
+front end older than this one (it asks the broker and shows at most 4 KB).
 """
 
 import re
@@ -10,7 +14,10 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 
 TOPICS = ("boards", "ssh", "power", "in-use", "tinytapeout")
-LIMIT = 4096
+LIMIT = 4096  # the broker op's answer, for an older front end that shows at most this much
+# The most a whole topic may be: a page that grows past it fails the tests and must be split into topics before
+# it ships; the tool never cuts one. The longest today, in-use, is about 26 KB.
+MAX_BYTES = 32768
 SOURCE_URL = "https://github.com/fpgas-online/fpgas.online-mcp/blob/main/skills/fpgas-online"
 DOCS_URL = "https://docs.fpgas.online/en/latest/user/index.html"
 
@@ -73,8 +80,30 @@ def _fit(head: str, body: str, footer: str, trimmed_note: str) -> str:
     return "\n\n".join(parts) + footer
 
 
+def _page(topic: str | None) -> str:
+    """The page as it is shipped: SKILL.md without its front matter for no topic, else the topic's reference."""
+    root = skill_dir()
+    if topic is None:
+        return _strip_front_matter((root / "SKILL.md").read_text())
+    if topic not in TOPICS:
+        raise ValueError(f"unknown topic {topic!r}; topics are {', '.join(TOPICS)}")
+    return (root / "references" / f"{topic}.md").read_text()
+
+
 def text(topic: str | None = None) -> str:
-    """The guide text for no topic (the skill summary) or one of TOPICS."""
+    """The guide for no topic (the skill summary) or one of TOPICS: the tools note, the whole page, its links."""
+    page = _page(topic)
+    if topic is None:
+        footer = f"For one topic call guide(topic) with one of: {', '.join(TOPICS)}. Full skill: {SOURCE_URL}/SKILL.md"
+    else:
+        docs = _DOCS.search(page)
+        footer = f"Full reference: {SOURCE_URL}/references/{topic}.md\nDocs: {docs[0] if docs else DOCS_URL}"
+    return f"{TOOLS_NOTE}\n\n{page.rstrip(chr(10))}\n\n{footer}"
+
+
+def fitted(topic: str | None = None) -> str:
+    """The broker op's text for an older front end: as much of the page as fits in LIMIT, cut at a paragraph,
+    with a note saying where the rest is."""
     root = skill_dir()
     if topic is None:
         body = _strip_front_matter((root / "SKILL.md").read_text())

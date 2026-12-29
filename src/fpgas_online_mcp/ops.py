@@ -908,7 +908,7 @@ async def op_cycle_port(state: State, args: dict, conn: Conn) -> dict:
 
 async def op_guide(state: State, args: dict, conn: Conn) -> dict:
     try:
-        return {"text": guide.text(_str(args, "topic"))}
+        return {"text": guide.fitted(_str(args, "topic"))}  # a front end that asks the broker shows 4 KB at most
     except ValueError as e:
         raise BrokerError("bad_request", str(e)) from e
 

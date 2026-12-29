@@ -290,22 +290,72 @@ def test_holder_label(monkeypatch, tmp_path):
 
 
 async def test_guide(stack):
+    asked = []
+    real = stack.broker._handlers["guide"]
+
+    async def counted(args, conn):
+        asked.append(args)
+        return await real(args, conn)
+
+    stack.broker._handlers["guide"] = counted
     async with stack.session() as c:
-        overview = ok(await call(c, "guide"))
+        overview = ok(await call(c, "guide"), guide.MAX_BYTES)
         assert "Sharing rules" in overview and "name: fpgas-online" not in overview
-        power_text = ok(await call(c, "guide", topic="power"))
+        power_text = ok(await call(c, "guide", topic="power"), guide.MAX_BYTES)
         assert "https://docs.fpgas.online/en/latest/user/boards/reset.html" in power_text
         assert "references/power.md" in power_text
-        in_use = ok(await call(c, "guide", topic="in-use"))  # 17 KB reference, trimmed
-        assert "trimmed" in in_use
-        err(await call(c, "guide", topic="nonsense"))
+        in_use = ok(await call(c, "guide", topic="in-use"), guide.MAX_BYTES)
+        assert "## What to do" in in_use and "trimmed" not in in_use
+        err(await call(c, "guide", topic="nonsense"))  # the schema lists the topics
+    assert asked == []  # the front end answers it: no broker call
 
 
-def test_guide_text_limits():
+def shipped_page(topic):
+    root = guide.skill_dir()
+    text = (root / "SKILL.md").read_text() if topic is None else (root / "references" / f"{topic}.md").read_text()
+    if topic is None:
+        text = text[text.index("\n---\n", 4) + len("\n---\n") :].lstrip("\n")  # the front matter
+    return text.rstrip("\n")
+
+
+async def test_every_topic_comes_back_whole_through_the_tool(stack):
+    """What the tool returns between the tools note and the links is the shipped page, byte for byte."""
+    async with stack.session() as c:
+        for topic in (None, *guide.TOPICS):
+            text = ok(await call(c, "guide", topic=topic), guide.MAX_BYTES)
+            head = guide.TOOLS_NOTE + "\n\n"
+            assert text.startswith(head), topic
+            body, _, footer = text[len(head) :].rpartition("\n\n")
+            assert body == shipped_page(topic), topic
+            assert footer.startswith(("For one topic", "Full reference")), (topic, footer)
+
+
+async def test_broker_guide_op_keeps_4kb_for_an_older_front_end(stack):
+    """A front end older than this one asks the broker for guide and shows at most 4 KB: the op answers with the
+    fitted text, which says where the rest is."""
+    async with stack.session() as c:
+        ok(await call(c, "list_boards", site="ps1"))  # the session's front end connects to the broker
+        fe = stack.frontends[-1]
+        for topic in (None, *guide.TOPICS):
+            args = {} if topic is None else {"topic": topic}
+            answer = await fe.call("guide", **args)  # what an older front end's guide tool sends
+            assert answer == {"text": guide.fitted(topic)}, topic
+            assert len(answer["text"].encode()) <= guide.LIMIT, topic
+
+
+def test_no_guide_answer_ends_without_saying_there_is_more():
+    """The front end's answer is the whole page, within MAX_BYTES (a page past it fails here, to be split
+    before it ships). The broker op's 4 KB answer for an older front end says where the rest is whenever it
+    leaves some out."""
     for topic in (None, *guide.TOPICS):
-        text = guide.text(topic)
-        assert len(text.encode()) <= guide.LIMIT
-        assert text.count("```") % 2 == 0, topic  # never cut inside a code block
+        whole = guide.text(topic)
+        assert len(whole.encode()) <= guide.MAX_BYTES, topic
+        assert shipped_page(topic) in whole, topic
+        short = guide.fitted(topic)
+        assert len(short.encode()) <= guide.LIMIT
+        assert short.count("```") % 2 == 0, topic  # never cut inside a code block
+        if shipped_page(topic) not in short:
+            assert "trimmed" in short and guide.SOURCE_URL in short.split("trimmed", 1)[1], topic
 
 
 def test_guide_reads_shipped_skill_files():
@@ -750,7 +800,7 @@ async def test_long_call_does_not_block_and_cancel_leaves_pool_usable(stack):
         ok(await call(c, "claim_board", board=WELLAND, purpose="reset"))
         cycle = asyncio.create_task(call(c, "power_cycle", board=WELLAND))
         await asyncio.wait_for(started.wait(), 5)
-        assert "Sharing rules" in ok(await asyncio.wait_for(call(c, "guide"), 5))  # not stuck behind it
+        assert "boards" in ok(await asyncio.wait_for(call(c, "list_boards", site="ps1"), 5))  # not stuck behind it
         release.set()
         assert ok(await asyncio.wait_for(cycle, 5))["ok"] is True
 
@@ -758,7 +808,7 @@ async def test_long_call_does_not_block_and_cancel_leaves_pool_usable(stack):
         started.clear()
         fe = stack.frontends[-1]
         before = list(fe._idle)
-        assert len(before) == 2  # the power_cycle and the concurrent guide each had a connection
+        assert len(before) == 2  # the power_cycle and the concurrent list_boards each had a connection
         task = asyncio.create_task(fe.call("power_cycle", board=WELLAND, claim_ids=fe.claim_ids))
         await asyncio.wait_for(started.wait(), 5)
         assert fe._idle == [before[0]]  # the call took the most recently returned connection

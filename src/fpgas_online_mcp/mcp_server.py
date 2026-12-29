@@ -18,6 +18,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
 from . import __version__, client, paths
+from . import guide as pages
 from .client import BrokerClient, BrokerError
 from .fleet import DEFAULT_LIMIT as FLEET_PAGE
 from .fleet import LIMIT as FLEET_LIMIT
@@ -217,7 +218,12 @@ def build_server(fe: Frontend) -> MCPServer:
     async def guide(
         topic: Annotated[Topic | None, Field(description="Leave out for the overview")] = None,
     ) -> CallToolResult:
-        return await fe.tool("guide", topic=topic)
+        # The pages ship with this package: answered here, whole, with no broker (whose op is for older front
+        # ends and cut at 4 KB).
+        try:
+            return _result(pages.text(topic))
+        except ValueError as e:
+            return _result(_error_text(BrokerError("bad_request", str(e)), "guide"), is_error=True)
 
     async def list_boards(
         site: Annotated[Site | None, Field(description="Only this site")] = None,
@@ -370,7 +376,8 @@ def build_server(fe: Frontend) -> MCPServer:
         (
             guide,
             "Read the fpgas.online guide: what the sites offer and the sharing rules, or one topic "
-            "(boards, ssh, power, in-use, tinytapeout) with links to the full docs.",
+            "(boards, ssh, power, in-use, tinytapeout) with links to the full docs. Each answer is the whole page, "
+            "never cut (the longest, in-use, is about 26 KB): read it to the end.",
             _hints(True, False, True, title="fpgas.online guide"),
         ),
         (
