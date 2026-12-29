@@ -330,6 +330,19 @@ async def test_every_topic_comes_back_whole_through_the_tool(stack):
             assert footer.startswith(("For one topic", "Full reference")), (topic, footer)
 
 
+async def test_broker_guide_op_keeps_4kb_for_an_older_front_end(stack):
+    """A front end older than this one asks the broker for guide and shows at most 4 KB: the op answers with the
+    fitted text, which says where the rest is."""
+    async with stack.session() as c:
+        ok(await call(c, "list_boards", site="ps1"))  # the session's front end connects to the broker
+        fe = stack.frontends[-1]
+        for topic in (None, *guide.TOPICS):
+            args = {} if topic is None else {"topic": topic}
+            answer = await fe.call("guide", **args)  # what an older front end's guide tool sends
+            assert answer == {"text": guide.fitted(topic)}, topic
+            assert len(answer["text"].encode()) <= guide.LIMIT, topic
+
+
 def test_no_guide_answer_ends_without_saying_there_is_more():
     """The front end's answer is the whole page, within MAX_BYTES (a page past it fails here, to be split
     before it ships). The broker op's 4 KB answer for an older front end says where the rest is whenever it
