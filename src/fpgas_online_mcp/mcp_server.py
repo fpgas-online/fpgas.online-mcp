@@ -74,7 +74,8 @@ class UploadWindow(BaseModel):
 OwnUploadArg = Annotated[
     UploadWindow | None,
     Field(
-        description="Only when your own upload or delete in ~/Uploads is under 5 minutes old: its start and end "
+        description="Only when your own upload or delete in ~/Uploads is recent (inside the check's last-activity "
+        "window, 5 minutes by default): its start and end "
         "(take `date -Is` before and after). The in-use check then leaves out the ~/Uploads changes inside that "
         "window, and only those; any other recent change still reads in use. Inside your claim, at most "
         "120 s long."
@@ -489,7 +490,7 @@ def build_server(fe: Frontend) -> MCPServer:
             "override_reason (only if the user agrees) and this cycles it, never one that reads in use; it is "
             "then back only on a boot younger than the toggle. Refused (held) while a board of the same Pi is held "
             "from visitors, unless the claim was taken with override_reason while that hold ran, the user having "
-            "agreed. A ~/Uploads change under 5 minutes old reads in use, your own too, unless you state your "
+            "agreed. A recent ~/Uploads change reads in use, your own too, unless you state your "
             "upload's window in own_upload. Slow: the check (up to 3 minutes on Tiny "
             "Tapeout) plus up to 5 minutes waiting for the board, so allow about 8 minutes.",
             _hints(False, True, False, destructive=True, title="Power-cycle a board"),

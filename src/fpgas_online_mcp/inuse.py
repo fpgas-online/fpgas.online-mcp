@@ -56,8 +56,10 @@ TRUNCATED = "in-use output was truncated"
 # slack: OwnUploads.at_script widens the window by exactly that.
 UPLOADS_SLACK_S = 5
 # The longest window a caller may state: the site copies a web upload to the board with a 10 s connect timeout and at
-# most 45 s in all (fpgas.online-site pibup/src/pibup/views.py CONNECT_TIMEOUT, UPLOAD_TIMEOUT), and the same again
-# for the leg before it, from the browser to the site. A longer window would let one statement cover others' changes.
+# most 45 s in all (fpgas.online-site pibup/src/pibup/views.py CONNECT_TIMEOUT, UPLOAD_TIMEOUT). The leg before it,
+# from the browser to the site, has no bound there; as long again is an allowance, not a measured figure. A caller
+# whose upload took longer states a window that is too short, and its own change then reads in use (the safe side). A
+# longer maximum would let one statement cover others' changes.
 MAX_OWN_WINDOW_S = 120
 OWN_UPLOADS_HINT = "if that ~/Uploads change is your own upload, state its window (power_cycle's own_upload)"
 
